@@ -1607,32 +1607,7 @@ fn infer_rich_comparison<'db>(
 ) -> Result<Type<'db>, UnsupportedComparisonError<'db>> {
     let db = context.db();
     let env = &context.program_environment();
-    let compare = |left, right| op.try_call(db, env, left, right, policy);
-    compare(left, right)
-        .or_else(|| {
-            // With strict numbers, `bool` is not a subtype of `int` and loses the methods of
-            // `int`. An ordering still compares a `bool` as the `int` it stands for, so
-            // `False < True` checks.
-            if !env.program(db).strict_numbers(db)
-                || matches!(op, RichCompareOperator::Eq | RichCompareOperator::Ne)
-            {
-                return None;
-            }
-            let bool_as_int = |ty: Type<'db>| {
-                if !ty.is_never()
-                    && ty.is_subtype_of(db, env, KnownClass::Bool.to_instance(db, env))
-                {
-                    KnownClass::Int.to_instance(db, env)
-                } else {
-                    ty
-                }
-            };
-            let (int_left, int_right) = (bool_as_int(left), bool_as_int(right));
-            if int_left == left && int_right == right {
-                return None;
-            }
-            compare(int_left, int_right)
-        })
+    op.try_call(db, env, left, right, policy)
         .or_else(|| {
             // When no appropriate method returns any value other than NotImplemented,
             // the `==` and `!=` operators will fall back to `is` and `is not`, respectively.
