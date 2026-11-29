@@ -13,7 +13,7 @@ use ty_python_core::{place_table, semantic_index};
 use crate::place::{
     implicit_builtins_symbol, module_type_implicit_global_symbol, place_from_bindings,
 };
-use crate::semantic_model::{HasType, SemanticModel};
+use crate::semantic_model::{HasDefinition, HasType, SemanticModel};
 use crate::types::class::CodeGeneratorKind;
 use crate::types::enums::enum_metadata;
 use crate::types::literal::LiteralValueTypeKind;
@@ -230,8 +230,20 @@ pub fn function_info(
 ) -> Option<FunctionInfo> {
     let db = model.db();
     let env = model.program_environment();
-    let Type::FunctionLiteral(f) = def.inferred_type(model)? else {
-        return None;
+    let f = match def.inferred_type(model)? {
+        Type::FunctionLiteral(f) => f,
+        // A `def` with `@property` or `@x.setter` gives a property, whose
+        // getter or setter is the function of the `def`.
+        Type::PropertyInstance(property) => {
+            let definition = def.definition(model);
+            [property.getter(db), property.setter(db)]
+                .into_iter()
+                .find_map(|accessor| match accessor {
+                    Some(Type::FunctionLiteral(f)) if f.definition(db) == definition => Some(f),
+                    _ => None,
+                })?
+        }
+        _ => return None,
     };
     // The signature of the `def` itself, which is the implementation of an
     // overloaded function.
@@ -931,6 +943,29 @@ c
             assert_eq!(params, [("a", Shape::Int, false), ("b", Shape::Str, true)]);
             assert_eq!(info.ret, Shape::List(Box::new(Shape::Int)));
             assert_eq!(info.id.name, "f");
+        });
+    }
+
+    #[test]
+    fn a_property_has_the_signature_of_its_getter_and_its_setter() {
+        let source = "\
+class A:
+    @property
+    def x(self) -> int:
+        return 1
+    @x.setter
+    def x(self, value: str) -> None: ...
+";
+        with_model(source, |model, module| {
+            let class = class_def(module, "A");
+            let info =
+                |i: usize| function_info(model, class.body[i].as_function_def_stmt().unwrap());
+            let getter = info(0).unwrap();
+            assert_eq!(getter.params.len(), 1);
+            assert_eq!(getter.ret, Shape::Int);
+            let setter = info(1).unwrap();
+            assert_eq!(setter.params[1].shape, Shape::Str);
+            assert_eq!(setter.ret, Shape::None);
         });
     }
 
