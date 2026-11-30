@@ -1003,6 +1003,26 @@ fn try_register_alias<'db>(
     Some(false)
 }
 
+/// The value that `Flag._generate_next_value_` gives to `auto()` after members with `values`: 1
+/// for the first member, and the power of 2 above the greatest value for another. `None` stands
+/// for values that are not all `int` literals.
+fn flag_auto_value<'db>(
+    db: &'db dyn Db,
+    env: &ProgramEnvironment<'db>,
+    values: Option<&[i64]>,
+) -> Type<'db> {
+    let Some(values) = values else {
+        return KnownClass::Int.to_instance(db, env);
+    };
+    let Some(greatest) = values.iter().max() else {
+        return Type::int_literal(1);
+    };
+    // `2 ** greatest.bit_length()`, which `_high_bit` of `enum.py` gives as a power of 2.
+    1i64.checked_shl(greatest.unsigned_abs().bit_width())
+        .filter(|next| *next > 0)
+        .map_or_else(|| KnownClass::Int.to_instance(db, env), Type::int_literal)
+}
+
 /// List all members of an enum.
 #[salsa::tracked(returns(as_ref), cycle_initial=|_, _, _| Some(EnumMetadata::empty()), heap_size=ruff_memory_usage::heap_size)]
 pub(crate) fn enum_metadata<'db>(
@@ -1092,6 +1112,9 @@ pub(crate) fn enum_metadata<'db>(
     let mut aliases_are_known = true;
     let mut prev_value_was_non_literal_int = false;
     let mut prev_bool_literal = None;
+    // The values before each member, which `auto()` of a `Flag` reads, and `None` after a value
+    // that is not an `int` literal.
+    let mut flag_values: Option<Vec<i64>> = Some(Vec::new());
     let ignored_names = enum_ignored_names(db, scope_id);
 
     // Look up custom construction methods, falling back to parent enum classes. An opaque binding
@@ -1191,6 +1214,14 @@ pub(crate) fn enum_metadata<'db>(
                                         )
                                     {
                                         Type::string_literal(db, &*name.to_lowercase())
+                                    } else if Type::ClassLiteral(ClassLiteral::Static(class))
+                                        .is_subtype_of(
+                                            db,
+                                            &env,
+                                            KnownClass::Flag.to_subclass_of(db, &env),
+                                        )
+                                    {
+                                        flag_auto_value(db, &env, flag_values.as_deref())
                                     } else {
                                         let custom_mixins: SmallVec<[Option<KnownClass>; 1]> =
                                             class
@@ -1285,6 +1316,14 @@ pub(crate) fn enum_metadata<'db>(
                 })
             {
                 return None;
+            }
+
+            if let Some(values) = &mut flag_values {
+                match value_ty.as_literal_value_kind() {
+                    Some(LiteralValueTypeKind::Int(value)) => values.push(value.as_i64()),
+                    Some(LiteralValueTypeKind::Bool(value)) => values.push(i64::from(value)),
+                    _ => flag_values = None,
+                }
             }
 
             // Track whether this member's value is a non-literal `int`, so a
