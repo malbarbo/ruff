@@ -1016,6 +1016,16 @@ fn try_register_alias<'db>(
     Some(false)
 }
 
+/// Returns `true` if `class` is a subclass of `Flag`, whose operators may give a pseudo-member, a
+/// value of the class that is no member, `false` otherwise.
+pub(crate) fn is_flag<'db>(
+    db: &'db dyn Db,
+    env: &ProgramEnvironment<'db>,
+    class: ClassLiteral<'db>,
+) -> bool {
+    Type::ClassLiteral(class).is_subtype_of(db, env, KnownClass::Flag.to_subclass_of(db, env))
+}
+
 /// The integer input to the next standard `_generate_next_value_` call. For integer-valued
 /// enums, ty tracks the last value for targets through Python 3.10 and the highest value for
 /// targets from Python 3.11 onward.

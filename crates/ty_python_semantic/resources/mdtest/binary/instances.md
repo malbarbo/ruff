@@ -248,7 +248,7 @@ class Permission(IntFlag):
 def permissions_for(editable: bool) -> Permission:
     permissions = 0
     permissions |= Permission.READ
-    reveal_type(permissions)  # revealed: Literal[Permission.READ]
+    reveal_type(permissions)  # revealed: Permission
 
     if editable:
         permissions |= Permission.WRITE
