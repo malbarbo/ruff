@@ -1726,6 +1726,45 @@ class SingleMember(StrEnum):
 reveal_type(SingleMember.SINGLE.value)  # revealed: Literal["single"]
 ```
 
+With `Flag` and `IntFlag`, `auto()` gives 1 to the first member and the power of 2 above the
+greatest value before it to the others:
+
+```py
+from enum import Flag, IntFlag, auto
+
+class Perm(Flag):
+    R = auto()
+    W = auto()
+    X = auto()
+
+reveal_type(Perm.R.value)  # revealed: Literal[1]
+reveal_type(Perm.W.value)  # revealed: Literal[2]
+reveal_type(Perm.X.value)  # revealed: Literal[4]
+
+class MixedFlag(Flag):
+    A = 3
+    B = auto()
+    C = 16
+    D = auto()
+
+reveal_type(MixedFlag.B.value)  # revealed: Literal[4]
+reveal_type(MixedFlag.D.value)  # revealed: Literal[32]
+
+class AfterZero(IntFlag):
+    NONE = 0
+    A = auto()
+    B = auto()
+
+reveal_type(AfterZero.A.value)  # revealed: Literal[1]
+reveal_type(AfterZero.B.value)  # revealed: Literal[2]
+
+class AfterTrueFlag(Flag):
+    A = True
+    B = auto()
+
+reveal_type(AfterTrueFlag.B.value)  # revealed: Literal[2]
+```
+
 Using `auto()` with `IntEnum` also produces precise literal values:
 
 ```py
