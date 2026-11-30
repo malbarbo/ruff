@@ -6645,6 +6645,18 @@ impl<'db> Type<'db> {
                     Place::Undefined.into()
                 }
 
+                // An operator of `Flag` may give a pseudo-member, which no literal describes, so
+                // `Self` in a method of a member of a `Flag` stands for the class.
+                Type::LiteralValue(literal)
+                    if !matches!(name_str, "name" | "_name_" | "value" | "_value_")
+                        && let Some(enum_literal) = literal.as_enum()
+                        && enums::is_flag(db, env, enum_literal.enum_class(db)) =>
+                {
+                    literal
+                        .fallback_instance(db, env)
+                        .member_lookup_with_policy_and_receiver(db, env, name_str, policy, None)
+                }
+
                 // This case needs to come before the `no_instance_fallback` catch-all, so that we
                 // treat `NewType`s of `float` and `complex` as their special-case union base types.
                 // Otherwise we'll look up e.g. `__add__` with a `self` type bound to the `NewType`,
@@ -6730,9 +6742,12 @@ impl<'db> Type<'db> {
                     instance_like_member_lookup(db, env, key, receiver.unwrap_or(this))
                 }
 
+                // The `name` of a pseudo-member of a `Flag` is no name of a member, and the
+                // stub of `Flag` gives its type.
                 Type::NominalInstance(instance)
                     if matches!(name_str, "name" | "_name_" | "value" | "_value_")
                         && let class_literal = instance.class_literal(db, env)
+                        && !enums::is_flag(db, env, class_literal)
                         && let Some(metadata) = enum_metadata(db, class_literal)
                         && !enums::class_defines_property(db, env, class_literal, name_str) =>
                 {

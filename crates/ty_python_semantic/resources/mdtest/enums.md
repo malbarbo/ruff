@@ -2217,6 +2217,42 @@ class Flags(Flag):
 Flags.A | Flags.B  # ok
 ```
 
+An operator of `Flag` may give a pseudo-member, a value of the class that is no member, so the
+result of an operator on members is the class and not a literal. The `name` of a value of the class
+may be `None`:
+
+```py
+from enum import Flag, IntFlag
+
+class Perm(Flag):
+    R = 4
+    W = 2
+
+reveal_type(Perm.R | Perm.W)  # revealed: Perm
+reveal_type(Perm.R & Perm.W)  # revealed: Perm
+reveal_type(Perm.R ^ Perm.W)  # revealed: Perm
+reveal_type(~Perm.R)  # revealed: Perm
+reveal_type(Perm(0))  # revealed: Perm
+reveal_type(Perm.R.name)  # revealed: Literal["R"]
+reveal_type((Perm.R | Perm.W).name)  # revealed: str | None
+reveal_type((Perm.R | Perm.W).value)  # revealed: int
+
+class IntPerm(IntFlag):
+    R = 4
+
+reveal_type(IntPerm.R | 8)  # revealed: IntPerm
+reveal_type(8 | IntPerm.R)  # revealed: IntPerm
+reveal_type(IntPerm.R + 1)  # revealed: int
+
+def f(perm: Perm):
+    if perm is Perm.R:
+        reveal_type(perm)  # revealed: Literal[Perm.R]
+    elif perm is Perm.W:
+        reveal_type(perm)  # revealed: Literal[Perm.W]
+    else:
+        reveal_type(perm)  # revealed: Perm & ~Literal[Perm.R] & ~Literal[Perm.W]
+```
+
 ## Methods / non-member attributes
 
 Methods and non-member attributes defined in the enum class can be accessed on enum members:

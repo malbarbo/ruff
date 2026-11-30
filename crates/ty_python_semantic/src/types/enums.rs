@@ -1003,6 +1003,16 @@ fn try_register_alias<'db>(
     Some(false)
 }
 
+/// Returns `true` if `class` is a subclass of `Flag`, whose operators may give a pseudo-member, a
+/// value of the class that is no member, `false` otherwise.
+pub(crate) fn is_flag<'db>(
+    db: &'db dyn Db,
+    env: &ProgramEnvironment<'db>,
+    class: ClassLiteral<'db>,
+) -> bool {
+    Type::ClassLiteral(class).is_subtype_of(db, env, KnownClass::Flag.to_subclass_of(db, env))
+}
+
 /// The value that `Flag._generate_next_value_` gives to `auto()` after members with `values`: 1
 /// for the first member, and the power of 2 above the greatest value for another. `None` stands
 /// for values that are not all `int` literals.
