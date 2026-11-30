@@ -650,6 +650,12 @@ fn shape<'db>(db: &'db dyn Db, env: &ProgramEnvironment<'db>, ty: Type<'db>) -> 
             }
             value => shape(db, env, value),
         },
+        // A `TypedDict` is a `dict` when the program runs. Its keys are `str`,
+        // and each key has a value of its own type.
+        Type::TypedDict(_) => Shape::Dict(
+            Box::new(Shape::Str),
+            Box::new(shape(db, env, KnownClass::Object.to_instance(db, env))),
+        ),
         Type::Never => Shape::Never,
         Type::Dynamic(_) => Shape::Any,
         _ => Shape::Other(ty.display(db, env).to_string()),
@@ -759,6 +765,28 @@ def f(a: Number) -> None:
                 Shape::Int,
                 Shape::Float
             ]
+        );
+    }
+
+    #[test]
+    fn a_typed_dict_is_a_dict_of_objects() {
+        let source = "\
+from typing import TypedDict
+
+class Movie(TypedDict):
+    name: str
+    year: int
+
+def f(m: Movie) -> None:
+    m
+";
+        let shapes = shapes_of(source, "m");
+        let [Shape::Dict(key, value)] = shapes.as_slice() else {
+            panic!("{shapes:?}")
+        };
+        assert_eq!(**key, Shape::Str);
+        assert!(
+            matches!(&**value, Shape::Instance(class, _) if class.known == Some(KnownClass::Object))
         );
     }
 
