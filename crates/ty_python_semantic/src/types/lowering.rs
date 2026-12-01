@@ -56,6 +56,9 @@ pub enum Shape {
     TupleOf(Box<Shape>),
     Instance(ClassId, Vec<Shape>),
     Class(ClassId),
+    /// `type[C]`, the class `C` or a class that descends from it, where
+    /// `Class` is the class `C` alone.
+    SubclassOf(ClassId),
     EnumMember(ClassId, String),
     Function(DefId),
     BoundMethod(Box<Shape>, DefId),
@@ -450,6 +453,7 @@ pub fn attribute_owner(model: &SemanticModel<'_>, attr: &ast::ExprAttribute) -> 
     let class = match receiver {
         Type::NominalInstance(i) => i.class(db, &env).class_literal(db),
         Type::ClassLiteral(c) => c,
+        Type::SubclassOf(s) => s.subclass_of().into_class(db, &env)?.class_literal(db),
         _ => return None,
     };
     let name = attr.attr.as_str();
@@ -600,6 +604,11 @@ fn shape<'db>(db: &'db dyn Db, env: &ProgramEnvironment<'db>, ty: Type<'db>) -> 
         },
         Type::ClassLiteral(c) => Shape::Class(class_id(db, c)),
         Type::GenericAlias(a) => Shape::Class(class_id(db, ClassLiteral::Static(a.origin(db)))),
+        // `type[Self]` takes the bound of `Self`, the class of the method.
+        Type::SubclassOf(s) => match s.subclass_of().into_class(db, env) {
+            Some(class) => Shape::SubclassOf(class_id(db, class.class_literal(db))),
+            None => Shape::Other(ty.display(db, env).to_string()),
+        },
         Type::FunctionLiteral(f) => {
             Shape::Function(def_id(db, f.definition(db), f.name(db).as_str()))
         }
@@ -1029,6 +1038,68 @@ f(1).m(k=2)
             };
             assert_eq!(def.name, "f");
             assert_eq!(attribute_owner(model, attr).unwrap().name, "A");
+        });
+    }
+
+    #[test]
+    fn a_class_or_a_subclass_has_a_shape_of_its_own() {
+        let source = "\
+class A:
+    k = 1
+    def __init__(self, x: int) -> None: ...
+    def m(self) -> None:
+        type(self)
+class B(A): ...
+def f(c: type[A], a: A) -> None:
+    c; type(a); a.__class__
+    c.k
+    c(1)
+";
+        with_model(source, |model, module| {
+            let ast::Stmt::FunctionDef(f) = &module.body[2] else {
+                panic!()
+            };
+            let exprs: Vec<_> = f
+                .body
+                .iter()
+                .flat_map(|stmt| match stmt {
+                    ast::Stmt::Expr(e) => match &*e.value {
+                        ast::Expr::Tuple(t) => t.elts.iter().collect(),
+                        value => vec![value],
+                    },
+                    _ => panic!(),
+                })
+                .collect();
+            for expr in &exprs[..3] {
+                let Some(Shape::SubclassOf(class)) = expr_shape(model, *expr) else {
+                    panic!()
+                };
+                assert_eq!(class.name, "A");
+            }
+            let ast::Expr::Attribute(attr) = exprs[3] else {
+                panic!()
+            };
+            assert_eq!(attribute_owner(model, attr).unwrap().name, "A");
+            let call = exprs[4].as_call_expr().unwrap();
+            let Some(CallTarget::Other(Shape::SubclassOf(class))) = call_target(model, call) else {
+                panic!()
+            };
+            assert_eq!(class.name, "A");
+            let bindings = call_bindings(model, call).unwrap();
+            assert_eq!(bindings[0].parameter_name.as_deref(), Some("x"));
+            assert_eq!(bindings[0].parameter_shape, Some(Shape::Int));
+
+            let a = class_def(module, "A");
+            let ast::Stmt::FunctionDef(m) = &a.body[2] else {
+                panic!()
+            };
+            let ast::Stmt::Expr(e) = &m.body[0] else {
+                panic!()
+            };
+            let Some(Shape::SubclassOf(class)) = expr_shape(model, &*e.value) else {
+                panic!()
+            };
+            assert_eq!(class.name, "A");
         });
     }
 
