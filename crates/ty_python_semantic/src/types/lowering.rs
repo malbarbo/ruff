@@ -62,7 +62,10 @@ pub enum Shape {
     EnumMember(ClassId, String),
     Function(DefId),
     BoundMethod(Box<Shape>, DefId),
-    Callable(Vec<Shape>, Box<Shape>),
+    /// A callable with the shapes of its parameters and of its result,
+    /// where the last of the parameters, as many as the count says, have
+    /// a default.
+    Callable(Vec<Shape>, Box<Shape>, usize),
     TypeVar(String),
     Union(Vec<Shape>),
     Module(String),
@@ -705,6 +708,11 @@ fn shape<'db>(db: &'db dyn Db, env: &ProgramEnvironment<'db>, ty: Type<'db>) -> 
                         .map(|p| shape(db, env, p.annotated_type()))
                         .collect(),
                     Box::new(shape(db, env, sig.return_ty)),
+                    sig.parameters()
+                        .iter()
+                        .rev()
+                        .take_while(|p| p.has_default())
+                        .count(),
                 ),
                 _ => Shape::Other(ty.display(db, env).to_string()),
             }
@@ -881,6 +889,19 @@ def f(i: int, x: float, b: bool, s: str, n: None) -> None:
         assert_eq!(shapes_of(source, "b"), [Shape::Bool]);
         assert_eq!(shapes_of(source, "s"), [Shape::Str]);
         assert_eq!(shapes_of(source, "n"), [Shape::None]);
+    }
+
+    #[test]
+    fn a_lambda_counts_its_parameters_with_defaults() {
+        let source = "\
+f = lambda x, k=2: x * k
+f
+";
+        let shapes = shapes_of(source, "f");
+        let [Shape::Callable(params, _, defaults)] = shapes.as_slice() else {
+            panic!("a callable");
+        };
+        assert_eq!((params.len(), *defaults), (2, 1));
     }
 
     #[test]
