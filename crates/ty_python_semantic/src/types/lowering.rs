@@ -408,6 +408,39 @@ pub fn satisfies(
     }
 }
 
+/// Returns `true` if an instance of a builtin class that a program makes
+/// without a `class` statement, as `str`, `list` or a function, is
+/// assignable to `protocol`, a class of the program, `false` otherwise.
+pub fn builtin_satisfies(model: &SemanticModel<'_>, protocol: &ast::StmtClassDef) -> bool {
+    let db = model.db();
+    let env = model.program_environment();
+    let Some(Type::ClassLiteral(class)) = protocol.inferred_type(model) else {
+        return false;
+    };
+    let protocol = Type::instance(db, &env, class.default_specialization(db));
+    [
+        KnownClass::Bool,
+        KnownClass::Int,
+        KnownClass::Float,
+        KnownClass::Str,
+        KnownClass::NoneType,
+        KnownClass::List,
+        KnownClass::Range,
+        KnownClass::Set,
+        KnownClass::FrozenSet,
+        KnownClass::Dict,
+        KnownClass::Type,
+        KnownClass::FunctionType,
+        KnownClass::MethodType,
+        KnownClass::BuiltinFunctionType,
+        KnownClass::BaseException,
+    ]
+    .into_iter()
+    .map(|known| known.to_instance(db, &env))
+    .chain([Type::homogeneous_tuple(db, &env, Type::unknown())])
+    .any(|instance| instance.is_assignable_to(db, &env, protocol))
+}
+
 pub fn call_target(model: &SemanticModel<'_>, call: &ast::ExprCall) -> Option<CallTarget> {
     let db = model.db();
     let env = model.program_environment();
@@ -770,6 +803,28 @@ class Other:
             assert!(satisfies(model, class_def(module, "Buf"), writer));
             assert!(!satisfies(model, class_def(module, "Count"), writer));
             assert!(!satisfies(model, class_def(module, "Other"), writer));
+            assert!(!builtin_satisfies(model, writer));
+        });
+    }
+
+    #[test]
+    fn a_builtin_class_satisfies_a_protocol_with_its_methods() {
+        let source = "\
+from typing import Protocol
+class Upper(Protocol):
+    def upper(self) -> str: ...
+class Append(Protocol):
+    def append(self, x: int, /) -> None: ...
+class Mro(Protocol):
+    def mro(self) -> list[type]: ...
+class Count(Protocol):
+    def count(self, x: int, /) -> int: ...
+";
+        with_model(source, |model, module| {
+            assert!(builtin_satisfies(model, class_def(module, "Upper")));
+            assert!(builtin_satisfies(model, class_def(module, "Append")));
+            assert!(builtin_satisfies(model, class_def(module, "Mro")));
+            assert!(builtin_satisfies(model, class_def(module, "Count")));
         });
     }
 
