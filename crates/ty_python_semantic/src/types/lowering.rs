@@ -408,6 +408,25 @@ pub fn satisfies(
     }
 }
 
+/// Returns `true` if the class object of `class`, as a value of
+/// `type[class]`, is assignable to `protocol`, both classes of the
+/// program, `false` otherwise.
+pub fn class_object_satisfies(
+    model: &SemanticModel<'_>,
+    class: &ast::StmtClassDef,
+    protocol: &ast::StmtClassDef,
+) -> bool {
+    let db = model.db();
+    let env = model.program_environment();
+    match (class.inferred_type(model), protocol.inferred_type(model)) {
+        (Some(object @ Type::ClassLiteral(_)), Some(Type::ClassLiteral(protocol))) => {
+            let protocol = Type::instance(db, &env, protocol.default_specialization(db));
+            object.is_assignable_to(db, &env, protocol)
+        }
+        _ => false,
+    }
+}
+
 /// Returns `true` if an instance of a builtin class that a program makes
 /// without a `class` statement, as `str`, `list` or a function, is
 /// assignable to `protocol`, a class of the program, `false` otherwise.
@@ -804,6 +823,25 @@ class Other:
             assert!(!satisfies(model, class_def(module, "Count"), writer));
             assert!(!satisfies(model, class_def(module, "Other"), writer));
             assert!(!builtin_satisfies(model, writer));
+        });
+    }
+
+    #[test]
+    fn a_class_object_satisfies_a_protocol_with_the_methods_of_its_class() {
+        let source = "\
+from typing import Protocol
+class A:
+    def f(self) -> int: ...
+class P(Protocol):
+    def f(self, x: A, /) -> int: ...
+class Q(Protocol):
+    def f(self) -> int: ...
+";
+        with_model(source, |model, module| {
+            let a = class_def(module, "A");
+            assert!(class_object_satisfies(model, a, class_def(module, "P")));
+            assert!(!class_object_satisfies(model, a, class_def(module, "Q")));
+            assert!(satisfies(model, a, class_def(module, "Q")));
         });
     }
 
