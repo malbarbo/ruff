@@ -387,6 +387,20 @@ pub fn class_info(model: &SemanticModel<'_>, def: &ast::StmtClassDef) -> Option<
     })
 }
 
+/// The type of an instance of `def`, a class of the program, with the
+/// default specialization of its type variables.
+fn instance_of<'db>(model: &SemanticModel<'db>, def: &ast::StmtClassDef) -> Option<Type<'db>> {
+    let db = model.db();
+    match def.inferred_type(model)? {
+        Type::ClassLiteral(class) => Some(Type::instance(
+            db,
+            &model.program_environment(),
+            class.default_specialization(db),
+        )),
+        _ => None,
+    }
+}
+
 /// Returns `true` if an instance of `class` is assignable to `protocol`,
 /// both classes of the program, `false` otherwise.
 pub fn satisfies(
@@ -394,16 +408,10 @@ pub fn satisfies(
     class: &ast::StmtClassDef,
     protocol: &ast::StmtClassDef,
 ) -> bool {
-    let db = model.db();
-    let env = model.program_environment();
-    let instance = |def: &ast::StmtClassDef| match def.inferred_type(model) {
-        Some(Type::ClassLiteral(class)) => {
-            Some(Type::instance(db, &env, class.default_specialization(db)))
+    match (instance_of(model, class), instance_of(model, protocol)) {
+        (Some(class), Some(protocol)) => {
+            class.is_assignable_to(model.db(), &model.program_environment(), protocol)
         }
-        _ => None,
-    };
-    match (instance(class), instance(protocol)) {
-        (Some(class), Some(protocol)) => class.is_assignable_to(db, &env, protocol),
         _ => false,
     }
 }
@@ -416,12 +424,9 @@ pub fn class_object_satisfies(
     class: &ast::StmtClassDef,
     protocol: &ast::StmtClassDef,
 ) -> bool {
-    let db = model.db();
-    let env = model.program_environment();
-    match (class.inferred_type(model), protocol.inferred_type(model)) {
-        (Some(object @ Type::ClassLiteral(_)), Some(Type::ClassLiteral(protocol))) => {
-            let protocol = Type::instance(db, &env, protocol.default_specialization(db));
-            object.is_assignable_to(db, &env, protocol)
+    match (class.inferred_type(model), instance_of(model, protocol)) {
+        (Some(object @ Type::ClassLiteral(_)), Some(protocol)) => {
+            object.is_assignable_to(model.db(), &model.program_environment(), protocol)
         }
         _ => false,
     }
@@ -433,10 +438,9 @@ pub fn class_object_satisfies(
 pub fn builtin_satisfies(model: &SemanticModel<'_>, protocol: &ast::StmtClassDef) -> bool {
     let db = model.db();
     let env = model.program_environment();
-    let Some(Type::ClassLiteral(class)) = protocol.inferred_type(model) else {
+    let Some(protocol) = instance_of(model, protocol) else {
         return false;
     };
-    let protocol = Type::instance(db, &env, class.default_specialization(db));
     [
         KnownClass::Bool,
         KnownClass::Int,
