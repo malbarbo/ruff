@@ -387,6 +387,27 @@ pub fn class_info(model: &SemanticModel<'_>, def: &ast::StmtClassDef) -> Option<
     })
 }
 
+/// Returns `true` if an instance of `class` is assignable to `protocol`,
+/// both classes of the program, `false` otherwise.
+pub fn satisfies(
+    model: &SemanticModel<'_>,
+    class: &ast::StmtClassDef,
+    protocol: &ast::StmtClassDef,
+) -> bool {
+    let db = model.db();
+    let env = model.program_environment();
+    let instance = |def: &ast::StmtClassDef| match def.inferred_type(model) {
+        Some(Type::ClassLiteral(class)) => {
+            Some(Type::instance(db, &env, class.default_specialization(db)))
+        }
+        _ => None,
+    };
+    match (instance(class), instance(protocol)) {
+        (Some(class), Some(protocol)) => class.is_assignable_to(db, &env, protocol),
+        _ => false,
+    }
+}
+
 pub fn call_target(model: &SemanticModel<'_>, call: &ast::ExprCall) -> Option<CallTarget> {
     let db = model.db();
     let env = model.program_environment();
@@ -729,6 +750,27 @@ mod tests {
             .iter()
             .find_map(|s| s.as_class_def_stmt().filter(|c| c.name.as_str() == name))
             .unwrap()
+    }
+
+    #[test]
+    fn a_class_satisfies_a_protocol_with_its_methods() {
+        let source = "\
+from typing import Protocol
+class Writer(Protocol):
+    def write(self, s: str, /) -> object: ...
+class Buf:
+    def write(self, s: str) -> None: ...
+class Count:
+    def write(self, n: int) -> None: ...
+class Other:
+    pass
+";
+        with_model(source, |model, module| {
+            let writer = class_def(module, "Writer");
+            assert!(satisfies(model, class_def(module, "Buf"), writer));
+            assert!(!satisfies(model, class_def(module, "Count"), writer));
+            assert!(!satisfies(model, class_def(module, "Other"), writer));
+        });
     }
 
     #[test]
