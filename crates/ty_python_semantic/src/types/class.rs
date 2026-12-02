@@ -2938,13 +2938,13 @@ impl<'db, I: Iterator<Item = ClassBase<'db>>> MroLookup<'db, I> {
                 inherited_class_body_declaration(db, scope, symbol)
                     .copied()
                     .or_else(|| {
-                    literal_class_body_declaration(db, scope, symbol).map(|member| {
-                        ClassBodyDeclaration {
-                            member,
-                            class: base,
-                        }
-                    })
-                })?
+                        literal_class_body_declaration(db, scope, symbol).map(|member| {
+                            ClassBodyDeclaration {
+                                member,
+                                class: base,
+                            }
+                        })
+                    })?
             } else if declared.qualifiers.contains(TypeQualifiers::FINAL)
                 || !declarations.contains_only_annotated_assignments(db)
             {
