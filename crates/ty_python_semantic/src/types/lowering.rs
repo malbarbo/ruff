@@ -467,6 +467,53 @@ pub fn builtin_satisfies(model: &SemanticModel<'_>, protocol: &ast::StmtClassDef
     .any(|instance| instance.is_assignable_to(db, &env, protocol))
 }
 
+/// A builtin type whose values a program makes without a `class`
+/// statement and without a class of its own in the lowering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Builtin {
+    Bool,
+    Int,
+    Float,
+    Str,
+    None,
+    /// A function, a bound method or a builtin function.
+    Function,
+}
+
+/// The builtin types whose values are assignable to `protocol`, a class of
+/// the program, in the order of [`Builtin`].
+pub fn builtins_satisfying(
+    model: &SemanticModel<'_>,
+    protocol: &ast::StmtClassDef,
+) -> Vec<Builtin> {
+    let db = model.db();
+    let env = model.program_environment();
+    let Some(protocol) = instance_of(model, protocol) else {
+        return Vec::new();
+    };
+    let satisfies =
+        |known: KnownClass| (known.to_instance(db, &env)).is_assignable_to(db, &env, protocol);
+    [
+        (Builtin::Bool, &[KnownClass::Bool][..]),
+        (Builtin::Int, &[KnownClass::Int]),
+        (Builtin::Float, &[KnownClass::Float]),
+        (Builtin::Str, &[KnownClass::Str]),
+        (Builtin::None, &[KnownClass::NoneType]),
+        (
+            Builtin::Function,
+            &[
+                KnownClass::FunctionType,
+                KnownClass::MethodType,
+                KnownClass::BuiltinFunctionType,
+            ],
+        ),
+    ]
+    .into_iter()
+    .filter(|(_, classes)| classes.iter().any(|known| satisfies(*known)))
+    .map(|(builtin, _)| builtin)
+    .collect()
+}
+
 pub fn call_target(model: &SemanticModel<'_>, call: &ast::ExprCall) -> Option<CallTarget> {
     let db = model.db();
     let env = model.program_environment();
