@@ -405,13 +405,16 @@ fn instance_of<'db>(model: &SemanticModel<'db>, def: &ast::StmtClassDef) -> Opti
 }
 
 /// Returns `true` if an instance of `class` is assignable to `protocol`,
-/// both classes of the program, `false` otherwise.
-pub fn satisfies(
-    model: &SemanticModel<'_>,
-    class: &ast::StmtClassDef,
-    protocol: &ast::StmtClassDef,
+/// both classes of the program, each with the model of its file, `false`
+/// otherwise.
+pub fn satisfies<'db>(
+    (model, class): (&SemanticModel<'db>, &ast::StmtClassDef),
+    (protocol_model, protocol): (&SemanticModel<'db>, &ast::StmtClassDef),
 ) -> bool {
-    match (instance_of(model, class), instance_of(model, protocol)) {
+    match (
+        instance_of(model, class),
+        instance_of(protocol_model, protocol),
+    ) {
         (Some(class), Some(protocol)) => {
             class.is_assignable_to(model.db(), &model.program_environment(), protocol)
         }
@@ -421,13 +424,15 @@ pub fn satisfies(
 
 /// Returns `true` if the class object of `class`, as a value of
 /// `type[class]`, is assignable to `protocol`, both classes of the
-/// program, `false` otherwise.
-pub fn class_object_satisfies(
-    model: &SemanticModel<'_>,
-    class: &ast::StmtClassDef,
-    protocol: &ast::StmtClassDef,
+/// program, each with the model of its file, `false` otherwise.
+pub fn class_object_satisfies<'db>(
+    (model, class): (&SemanticModel<'db>, &ast::StmtClassDef),
+    (protocol_model, protocol): (&SemanticModel<'db>, &ast::StmtClassDef),
 ) -> bool {
-    match (class.inferred_type(model), instance_of(model, protocol)) {
+    match (
+        class.inferred_type(model),
+        instance_of(protocol_model, protocol),
+    ) {
         (Some(object @ Type::ClassLiteral(_)), Some(protocol)) => {
             object.is_assignable_to(model.db(), &model.program_environment(), protocol)
         }
@@ -878,11 +883,61 @@ class Other:
 ";
         with_model(source, |model, module| {
             let writer = class_def(module, "Writer");
-            assert!(satisfies(model, class_def(module, "Buf"), writer));
-            assert!(!satisfies(model, class_def(module, "Count"), writer));
-            assert!(!satisfies(model, class_def(module, "Other"), writer));
+            assert!(satisfies(
+                (model, class_def(module, "Buf")),
+                (model, writer)
+            ));
+            assert!(!satisfies(
+                (model, class_def(module, "Count")),
+                (model, writer)
+            ));
+            assert!(!satisfies(
+                (model, class_def(module, "Other")),
+                (model, writer)
+            ));
             assert!(!builtin_satisfies(model, writer));
         });
+    }
+
+    #[test]
+    fn a_class_satisfies_a_protocol_of_another_file() {
+        let db = TestDbBuilder::new()
+            .with_file(
+                "/src/shapes.py",
+                "\
+from typing import Protocol
+class A:
+    pass
+class P(Protocol):
+    def f(self) -> A: ...
+class Q(Protocol):
+    def f(self, c: object, /) -> A: ...
+",
+            )
+            .with_file(
+                "/src/main.py",
+                "\
+import shapes
+class C:
+    def f(self) -> shapes.A: ...
+",
+            )
+            .build()
+            .unwrap();
+        let program = db.program_environment().program(&db);
+        let [shapes, main] = ["/src/shapes.py", "/src/main.py"].map(|path| {
+            let file = system_path_to_file(&db, path).unwrap();
+            ProgramFile::new(&db, file, program)
+        });
+        let parsed = [shapes, main].map(|file| parsed_module(&db, file.python_file(&db)).load(&db));
+        let shapes_model = SemanticModel::new(&db, shapes);
+        let main_model = SemanticModel::new(&db, main);
+        let c = (&main_model, class_def(parsed[1].syntax(), "C"));
+        let p = (&shapes_model, class_def(parsed[0].syntax(), "P"));
+        let q = (&shapes_model, class_def(parsed[0].syntax(), "Q"));
+        assert!(satisfies(c, p));
+        assert!(!satisfies(c, q));
+        assert!(!class_object_satisfies(c, p));
     }
 
     #[test]
@@ -898,9 +953,15 @@ class Q(Protocol):
 ";
         with_model(source, |model, module| {
             let a = class_def(module, "A");
-            assert!(class_object_satisfies(model, a, class_def(module, "P")));
-            assert!(!class_object_satisfies(model, a, class_def(module, "Q")));
-            assert!(satisfies(model, a, class_def(module, "Q")));
+            assert!(class_object_satisfies(
+                (model, a),
+                (model, class_def(module, "P"))
+            ));
+            assert!(!class_object_satisfies(
+                (model, a),
+                (model, class_def(module, "Q"))
+            ));
+            assert!(satisfies((model, a), (model, class_def(module, "Q"))));
         });
     }
 
