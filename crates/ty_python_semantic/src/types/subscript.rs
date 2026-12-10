@@ -711,6 +711,14 @@ impl<'db> Type<'db> {
                 |element| element.subscript(db, env, slice_ty, expr_context),
             )),
 
+            // Alone, a dynamic alternative matches every overload of `__getitem__` and gives
+            // `Unknown`. The whole union selects the overload that the other alternatives select.
+            (Type::NominalInstance(_), Type::Union(union))
+                if union.elements(db).iter().any(Type::is_dynamic) =>
+            {
+                None
+            }
+
             (_, Type::Union(union)) => Some(map_subscript_alternatives(
                 db,
                 env,

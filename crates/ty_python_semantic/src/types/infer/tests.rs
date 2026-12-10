@@ -3196,3 +3196,25 @@ f(1, "b")
     );
     Ok(())
 }
+
+#[test]
+fn a_subscript_by_a_union_with_a_dynamic_member_selects_one_overload() -> anyhow::Result<()> {
+    let source = r#"
+from typing import Any, reveal_type
+
+def f(xs: list[int], i: int | Any) -> None:
+    reveal_type(xs[i])
+
+def g(code: list[int], pc: int) -> int:
+    while True:
+        reveal_type(pc)
+        pc += code[pc] + 1
+        if pc > 10:
+            return pc
+"#;
+    assert_eq!(
+        messages(source)?,
+        ["Revealed type: `int`", "Revealed type: `int`"]
+    );
+    Ok(())
+}
