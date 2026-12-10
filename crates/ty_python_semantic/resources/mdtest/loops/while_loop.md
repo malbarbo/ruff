@@ -1178,5 +1178,72 @@ def f(flags: tuple[bool], replacement: tuple[bool]):
     reveal_type(flags[0])  # revealed: Literal[True]
 ```
 
+### A call on a place under pending narrowing keeps the loop type
+
+A call guard on a collection leaves the collection pending while the loop converges. A generic call
+on it, an overloaded call on it, or a subscript by the loop variable still keeps the loop variable
+an `int`.
+
+```py
+from typing import Any, Callable, Generic, ParamSpec, TypeVar, overload
+
+T = TypeVar("T")
+P = ParamSpec("P")
+R = TypeVar("R")
+
+class Box(Generic[T]):
+    def __init__(self, item: T) -> None:
+        self.item = item
+
+def get(box: Box[T]) -> T:
+    return box.item
+
+def apply(f: Callable[P, R], *args: P.args, **kwargs: P.kwargs) -> R:
+    return f(*args, **kwargs)
+
+def first(xs: list[int]) -> int:
+    return xs[0]
+
+@overload
+def g(x: list[int]) -> int: ...
+@overload
+def g(x: str) -> int: ...
+@overload
+def g(x: dict[int, int]) -> str: ...
+def g(x: Any) -> Any:
+    return 0
+
+def check(xs: object, i: int) -> bool:
+    return i > 10
+
+def generic(box: Box[int], i: int) -> None:
+    while True:
+        if check(box, i + 2):
+            return
+        i = i + get(box)
+        reveal_type(i)  # revealed: int
+
+def pack(xs: list[int], i: int) -> None:
+    while True:
+        if check(xs, i + 2):
+            return
+        i = i + apply(first, xs)
+        reveal_type(i)  # revealed: int
+
+def overloaded(xs: list[int], i: int) -> None:
+    while True:
+        if check(xs, i + 2):
+            return
+        i = i + g(xs)
+        reveal_type(i)  # revealed: int
+
+def subscript(code: list[int]) -> int:
+    pc = 0
+    while pc < 10:
+        pc += code[pc] + 1
+        reveal_type(pc)  # revealed: int
+    return pc
+```
+
 [divergent_debugging]: https://github.com/astral-sh/ruff/pull/22794#issuecomment-3852095578
 [real cases]: https://github.com/Finistere/antidote/blob/7d64ff76b7e283e5d9593ca09ea7a52b9b054957/src/antidote/_internal/localns.py#L34-L35
