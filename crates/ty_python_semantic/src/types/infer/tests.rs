@@ -3232,6 +3232,36 @@ def f(t: tuple[int, str], i: Literal[0] | Any) -> None:
 }
 
 #[test]
+fn a_subscript_by_a_union_with_a_dynamic_member_reads_every_receiver() -> anyhow::Result<()> {
+    let source = r#"
+from typing import Any, NewType, Protocol, TypeVar, reveal_type
+
+class Getter(Protocol):
+    def __getitem__(self, i: int) -> int: ...
+
+Codes = NewType("Codes", list[int])
+L = TypeVar("L", bound=list[int])
+C = TypeVar("C", list[int], tuple[int, ...])
+
+def f(g: Getter, n: Codes, l: L, c: C, i: int | Any) -> None:
+    reveal_type(g[i])
+    reveal_type(n[i])
+    reveal_type(l[i])
+    reveal_type(c[i])
+"#;
+    assert_eq!(
+        messages(source)?,
+        [
+            "Revealed type: `int`",
+            "Revealed type: `int`",
+            "Revealed type: `int`",
+            "Revealed type: `int`",
+        ]
+    );
+    Ok(())
+}
+
+#[test]
 fn a_generic_call_on_a_place_under_pending_narrowing_keeps_the_loop_type() -> anyhow::Result<()> {
     let source = r#"
 from typing import Generic, TypeVar, reveal_type
