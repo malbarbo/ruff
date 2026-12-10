@@ -4515,12 +4515,12 @@ impl<'db, 'c> SpecializationBuilder<'db, 'c> {
             // A cycle marker stands for a type that inference has yet to find, so each type
             // variable of the formal type takes the marker, which the cycle later discards.
             (_, Type::Divergent(_)) => {
-                let typevars = RefCell::new(Vec::new());
+                let typevars = RefCell::new(FxOrderSet::default());
                 any_over_type(db, self.env, formal, false, |ty| {
                     if let Type::TypeVar(typevar) = ty
                         && typevar.is_inferable(db, self.inferable)
                     {
-                        typevars.borrow_mut().push(typevar);
+                        typevars.borrow_mut().insert(typevar);
                     }
                     false
                 });
