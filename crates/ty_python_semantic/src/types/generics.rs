@@ -4520,9 +4520,7 @@ impl<'db, 'c> SpecializationBuilder<'db, 'c> {
                 any_over_type(db, self.env, formal, false, |ty| {
                     if let Type::TypeVar(typevar) = ty
                         && typevar.is_inferable(db, self.inferable)
-                        && !typevar.typevar(db).is_self(db)
-                        && !typevar.is_paramspec(db)
-                        && !typevar.is_typevartuple(db)
+                        && !is_self_or_pack(db, typevar)
                     {
                         typevars.borrow_mut().insert(typevar);
                     }
@@ -4618,11 +4616,8 @@ impl<'db, 'c> SpecializationBuilder<'db, 'c> {
                 // the caller's parameter pack instead of widening it through another union arm.
                 if !generic_element.is_type_var()
                     && any_over_type(db, self.env, *generic_element, false, |ty| {
-                        ty.as_typevar().is_some_and(|typevar| {
-                            typevar.typevar(db).is_self(db)
-                                || typevar.is_paramspec(db)
-                                || typevar.is_typevartuple(db)
-                        })
+                        ty.as_typevar()
+                            .is_some_and(|typevar| is_self_or_pack(db, typevar))
                     })
                 {
                     return Ok(());
@@ -5327,6 +5322,12 @@ impl<'db> SpecializationError<'db> {
             Self::MismatchedConstraint { bound_typevar, .. } => *bound_typevar,
         }
     }
+}
+
+/// Returns `true` if `typevar` is `Self` or a parameter pack, `false` otherwise. The receiver
+/// and the parameter list of a call give these their types.
+fn is_self_or_pack<'db>(db: &'db dyn Db, typevar: BoundTypeVarInstance<'db>) -> bool {
+    typevar.typevar(db).is_self(db) || typevar.is_paramspec(db) || typevar.is_typevartuple(db)
 }
 
 #[cfg(test)]
