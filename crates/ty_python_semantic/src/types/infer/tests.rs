@@ -3262,6 +3262,44 @@ def f(g: Getter, n: Codes, l: L, c: C, i: int | Any) -> None:
 }
 
 #[test]
+fn an_ambiguous_overload_call_on_a_loop_place_keeps_the_loop_type() -> anyhow::Result<()> {
+    let source = r#"
+from typing import Any, overload, reveal_type
+
+@overload
+def g(x: list[int]) -> int: ...
+@overload
+def g(x: str) -> int: ...
+@overload
+def g(x: dict[int, int]) -> str: ...
+def g(x: Any) -> Any:
+    return 0
+
+def check(xs: object, i: int) -> bool:
+    return i > 10
+
+def f(xs: list[int], i: int) -> None:
+    while True:
+        if check(xs, i + 2):
+            return
+        i = i + g(xs)
+        reveal_type(i)
+
+def h(code: list[int]) -> int:
+    pc = 0
+    while pc < 10:
+        pc += code[pc] + 1
+        reveal_type(pc)
+    return pc
+"#;
+    assert_eq!(
+        messages(source)?,
+        ["Revealed type: `int`", "Revealed type: `int`"]
+    );
+    Ok(())
+}
+
+#[test]
 fn a_generic_call_on_a_place_under_pending_narrowing_keeps_the_loop_type() -> anyhow::Result<()> {
     let source = r#"
 from typing import Generic, TypeVar, reveal_type

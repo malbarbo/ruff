@@ -3449,7 +3449,7 @@ impl<'db> Bindings<'db> {
             // Known method overrides can resolve ambiguity or change the shared return structure.
             if matches!(
                 binding.overload_call_result,
-                Some(OverloadCallResult::Ambiguous(_))
+                Some(OverloadCallResult::Ambiguous(ty)) if !ty.is_divergent()
             ) {
                 binding.overload_call_result = if binding
                     .matching_overloads()
@@ -4710,10 +4710,29 @@ impl<'db> CallableBinding<'db> {
         };
 
         if !are_return_types_equivalent_for_all_matching_overloads {
-            // Overload matching is ambiguous.
-            self.overload_call_result = Some(OverloadCallResult::Ambiguous(
-                self.merge_ambiguous_return_types(db, env),
-            ));
+            // A cycle marker stands for a type that inference has yet to find, so a call that
+            // is ambiguous because of a marker takes the marker, which the cycle later discards.
+            let divergent = |ty: Type<'db>| {
+                if ty.is_divergent() {
+                    Some(ty)
+                } else {
+                    ty.as_union()?
+                        .elements(db)
+                        .iter()
+                        .copied()
+                        .find(Type::is_divergent)
+                }
+            };
+            let marker = matching_overload_slots
+                .iter()
+                .flat_map(|(_, slots)| slots)
+                .flat_map(|slot| [Some(slot.argument), slot.variadic_argument])
+                .flatten()
+                .find_map(divergent);
+            self.overload_call_result =
+                Some(OverloadCallResult::Ambiguous(marker.unwrap_or_else(|| {
+                    self.merge_ambiguous_return_types(db, env)
+                })));
         }
     }
 
