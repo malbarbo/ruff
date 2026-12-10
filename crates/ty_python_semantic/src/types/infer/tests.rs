@@ -3288,3 +3288,32 @@ def f(box: Box[int], i: int) -> None:
     assert_eq!(messages(source)?, ["Revealed type: `int`"]);
     Ok(())
 }
+
+#[test]
+fn a_call_with_a_parameter_pack_on_a_place_under_pending_narrowing_keeps_the_loop_type()
+-> anyhow::Result<()> {
+    let source = r#"
+from typing import Callable, ParamSpec, TypeVar, reveal_type
+
+P = ParamSpec("P")
+R = TypeVar("R")
+
+def apply(f: Callable[P, R], *args: P.args, **kwargs: P.kwargs) -> R:
+    return f(*args, **kwargs)
+
+def first(xs: list[int]) -> int:
+    return xs[0]
+
+def check(xs: object, i: int) -> bool:
+    return i > 10
+
+def f(xs: list[int], i: int) -> None:
+    while True:
+        if check(xs, i + 2):
+            return
+        i = i + apply(first, xs)
+        reveal_type(i)
+"#;
+    assert_eq!(messages(source)?, ["Revealed type: `int`"]);
+    Ok(())
+}
