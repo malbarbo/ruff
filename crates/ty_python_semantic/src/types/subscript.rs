@@ -713,8 +713,14 @@ impl<'db> Type<'db> {
 
             // Alone, a dynamic alternative matches every overload of `__getitem__` and gives
             // `Unknown`. The whole union selects the overload that the other alternatives select.
+            // A literal alternative goes alone, to the arms below that read its value.
             (Type::NominalInstance(_), Type::Union(union))
-                if union.elements(db).iter().any(Type::is_dynamic) =>
+                if union.elements(db).iter().any(Type::is_dynamic)
+                    && !union.elements(db).iter().any(|element| match element {
+                        Type::LiteralValue(_) => true,
+                        Type::NominalInstance(nominal) => nominal.slice_literal(db).is_some(),
+                        _ => false,
+                    }) =>
             {
                 None
             }

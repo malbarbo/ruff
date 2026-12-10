@@ -3220,6 +3220,18 @@ def g(code: list[int], pc: int) -> int:
 }
 
 #[test]
+fn a_subscript_by_a_union_with_a_literal_member_reads_the_literal() -> anyhow::Result<()> {
+    let source = r#"
+from typing import Any, Literal, reveal_type
+
+def f(t: tuple[int, str], i: Literal[0] | Any) -> None:
+    reveal_type(t[i])
+"#;
+    assert_eq!(messages(source)?, ["Revealed type: `int | Unknown`"]);
+    Ok(())
+}
+
+#[test]
 fn a_generic_call_on_a_place_under_pending_narrowing_keeps_the_loop_type() -> anyhow::Result<()> {
     let source = r#"
 from typing import Generic, TypeVar, reveal_type
