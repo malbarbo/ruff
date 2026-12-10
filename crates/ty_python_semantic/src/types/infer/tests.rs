@@ -3218,3 +3218,31 @@ def g(code: list[int], pc: int) -> int:
     );
     Ok(())
 }
+
+#[test]
+fn a_generic_call_on_a_place_under_pending_narrowing_keeps_the_loop_type() -> anyhow::Result<()> {
+    let source = r#"
+from typing import Generic, TypeVar, reveal_type
+
+T = TypeVar("T")
+
+class Box(Generic[T]):
+    def __init__(self, item: T) -> None:
+        self.item = item
+
+def get(box: Box[T]) -> T:
+    return box.item
+
+def check(box: object, i: int) -> bool:
+    return i > 10
+
+def f(box: Box[int], i: int) -> None:
+    while True:
+        if check(box, i + 2):
+            return
+        i = i + get(box)
+        reveal_type(i)
+"#;
+    assert_eq!(messages(source)?, ["Revealed type: `int`"]);
+    Ok(())
+}

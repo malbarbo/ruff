@@ -4512,6 +4512,24 @@ impl<'db, 'c> SpecializationBuilder<'db, 'c> {
                 );
             }
 
+            // A cycle marker stands for a type that inference has yet to find, so each type
+            // variable of the formal type takes the marker, which the cycle later discards.
+            (_, Type::Divergent(_)) => {
+                let typevars = RefCell::new(Vec::new());
+                any_over_type(db, self.env, formal, false, |ty| {
+                    if let Type::TypeVar(typevar) = ty
+                        && typevar.is_inferable(db, self.inferable)
+                    {
+                        typevars.borrow_mut().push(typevar);
+                    }
+                    false
+                });
+                for typevar in typevars.into_inner() {
+                    self.add_type_mapping(typevar, actual, polarity);
+                }
+                return Ok(());
+            }
+
             (Type::TypeForm(formal_typeform), Type::TypeForm(actual_typeform)) => {
                 let variance = TypeVarVariance::Covariant.compose(polarity);
                 return self.infer_map_impl(
