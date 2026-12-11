@@ -153,9 +153,9 @@ ps2: object
 #
 # if isinstance(sys.stdout, io.TextIOWrapper):
 #    sys.stdout.reconfigure(...)
-stdin: TextIO | MaybeNone
-stdout: TextIO | MaybeNone
-stderr: TextIO | MaybeNone
+stdin: TextIO
+stdout: TextIO
+stderr: TextIO
 stdlib_module_names: frozenset[str]
 
 __stdin__: Final[TextIOWrapper | None]  # Contains the original value of stdin
