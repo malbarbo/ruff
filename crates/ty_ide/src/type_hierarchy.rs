@@ -503,7 +503,7 @@ mod tests {
         let supertypes = test.supertypes();
         insta::assert_snapshot!(
             snapshot(&test.db, &supertypes),
-            @"vendored://stdlib/builtins.pyi:105195:105200 tuple :: builtins",
+            @"vendored://stdlib/builtins.pyi:104698:104703 tuple :: builtins",
         );
     }
 
