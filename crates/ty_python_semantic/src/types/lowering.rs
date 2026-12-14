@@ -749,7 +749,12 @@ fn shape<'db>(db: &'db dyn Db, env: &ProgramEnvironment<'db>, ty: Type<'db>) -> 
                 Box::new(shape(db, env, m.self_instance(db))),
                 def_id(db, f.definition(db), f.name(db).as_str()),
             ),
-            None => Shape::Other(ty.display(db, env).to_string()),
+            // The type of an attribute keeps the signature of the method that
+            // an assignment gives it, and not the function.
+            None => match m.into_callable_type(db) {
+                Some(callable) => shape(db, env, Type::Callable(callable)),
+                None => Shape::Other(ty.display(db, env).to_string()),
+            },
         },
         Type::Callable(c) => {
             let sigs: Vec<_> = c.signatures(db).iter().collect();
@@ -866,6 +871,33 @@ mod tests {
             .iter()
             .find_map(|s| s.as_class_def_stmt().filter(|c| c.name.as_str() == name))
             .unwrap()
+    }
+
+    #[test]
+    fn an_attribute_with_a_bound_method_has_the_shape_of_a_callable() {
+        let source = "\
+class C:
+    def m(self, x: str, n: int = 0) -> bool: ...
+    def __init__(self, xs: list[str]) -> None:
+        self.f = self.m
+        self.g = xs.append
+";
+        with_model(source, |model, module| {
+            let info = class_info(model, class_def(module, "C")).unwrap();
+            let shapes: Vec<_> = (info.instance_attributes.iter())
+                .map(|field| (field.name.as_str(), field.shape.clone()))
+                .collect();
+            let callable = |params: &[Shape], ret, defaults| {
+                Shape::Callable(params.to_vec(), Box::new(ret), defaults)
+            };
+            assert_eq!(
+                shapes,
+                [
+                    ("f", callable(&[Shape::Str, Shape::Int], Shape::Bool, 1)),
+                    ("g", callable(&[Shape::Str], Shape::None, 0)),
+                ]
+            );
+        });
     }
 
     #[test]
