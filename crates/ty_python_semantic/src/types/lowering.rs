@@ -85,7 +85,7 @@ pub enum Shape {
     Union(Vec<Shape>),
     Module(String),
     /// A value that stands for a type in an annotation, as `A | B`, a
-    /// `NewType` or the alias of a `type` statement.
+    /// `NewType`, a `TypeVar` or the alias of a `type` statement.
     TypeForm,
     Never,
     Any,
@@ -820,6 +820,7 @@ fn shape<'db>(db: &'db dyn Db, env: &ProgramEnvironment<'db>, ty: Type<'db>) -> 
             KnownInstanceType::TypeAliasType(_)
             | KnownInstanceType::UnionType(_)
             | KnownInstanceType::NewType(_)
+            | KnownInstanceType::TypeVar(_)
             | KnownInstanceType::Literal(_)
             | KnownInstanceType::Annotated(_)
             | KnownInstanceType::TypeGenericAlias(_)
@@ -1514,14 +1515,15 @@ def f(i: Id, n: Name) -> None:
     #[test]
     fn a_value_that_stands_for_a_type_is_a_type_form() {
         let source = "\
-from typing import Literal, NewType
+from typing import Literal, NewType, TypeVar
 type Alias = int | str
 Union = int | str
 Id = NewType('Id', int)
 Dir = Literal['N', 'S']
-Alias; Union; Id; Dir
+T = TypeVar('T')
+Alias; Union; Id; Dir; T
 ";
-        for name in ["Alias", "Union", "Id", "Dir"] {
+        for name in ["Alias", "Union", "Id", "Dir", "T"] {
             assert_eq!(shapes_of(source, name), [Shape::TypeForm], "{name}");
         }
     }
