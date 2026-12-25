@@ -19,8 +19,8 @@ use crate::types::enums::enum_metadata;
 use crate::types::literal::LiteralValueTypeKind;
 use crate::types::set_theoretic::KnownUnion;
 use crate::types::{
-    ClassBase, ClassLiteral, ClassType, KnownClass, KnownInstanceType, Type,
-    TypeVarBoundOrConstraints,
+    BoundTypeVarInstance, ClassBase, ClassLiteral, ClassType, IntersectionType, KnownClass,
+    KnownInstanceType, Type, TypeVarBoundOrConstraints,
 };
 use crate::{Db, ProgramEnvironment};
 
@@ -49,7 +49,7 @@ pub struct TypeVarShape {
     /// ty makes.
     pub file: Option<File>,
     /// The bound, the union of the constraints, or `object` for a variable
-    /// with neither.
+    /// with neither, after narrowing.
     pub upper_bound: Box<Shape>,
 }
 
@@ -676,6 +676,27 @@ fn def_id(db: &dyn Db, def: ty_python_core::definition::Definition<'_>, name: &s
     }
 }
 
+/// The type variable other than `Self` among the positive elements of
+/// `intersection`, if it has one.
+fn positive_typevar<'db>(
+    db: &'db dyn Db,
+    intersection: IntersectionType<'db>,
+) -> Option<BoundTypeVarInstance<'db>> {
+    intersection.iter_positive(db).find_map(|ty| match ty {
+        Type::TypeVar(tv) if !tv.typevar(db).is_self(db) => Some(tv),
+        _ => None,
+    })
+}
+
+fn typevar_shape(db: &dyn Db, tv: BoundTypeVarInstance<'_>, upper_bound: Shape) -> Shape {
+    let typevar = tv.typevar(db);
+    Shape::TypeVar(TypeVarShape {
+        name: typevar.name(db).to_string(),
+        file: typevar.definition(db).map(|def| def.file(db)),
+        upper_bound: Box::new(upper_bound),
+    })
+}
+
 fn shape<'db>(db: &'db dyn Db, env: &ProgramEnvironment<'db>, ty: Type<'db>) -> Shape {
     match ty {
         Type::LiteralValue(lit) => match lit.kind() {
@@ -749,6 +770,19 @@ fn shape<'db>(db: &'db dyn Db, env: &ProgramEnvironment<'db>, ty: Type<'db>) -> 
         },
         Type::Union(u) if u.known(db) == Some(KnownUnion::Float) => Shape::Float,
         Type::Union(u) => Shape::Union(u.elements(db).iter().map(|t| shape(db, env, *t)).collect()),
+        // A test such as `isinstance(x, str)` narrows a type variable to
+        // `T & str` or `T & ~str`, which is the variable with a narrower
+        // bound.
+        Type::Intersection(i) if let Some(tv) = positive_typevar(db, i) => {
+            let upper_bound = match i.with_expanded_typevars_and_newtypes(db, env) {
+                // Only `object` has no positive part.
+                Type::Intersection(bound) if bound.positive(db).is_empty() => {
+                    shape(db, env, KnownClass::Object.to_instance(db, env))
+                }
+                bound => shape(db, env, bound),
+            };
+            typevar_shape(db, tv, upper_bound)
+        }
         // A test such as `x == 0` narrows `int` to `int & ~Literal[0]`. The
         // negative part only removes values, so the value keeps its shape.
         Type::Intersection(i) => match i.positive(db).iter().collect::<Vec<_>>().as_slice() {
@@ -804,16 +838,11 @@ fn shape<'db>(db: &'db dyn Db, env: &ProgramEnvironment<'db>, ty: Type<'db>) -> 
                         .collect(),
                 ),
             };
-            let typevar = tv.typevar(db);
             // `Self` is the class of the method.
-            if typevar.is_self(db) {
+            if tv.typevar(db).is_self(db) {
                 return upper_bound;
             }
-            Shape::TypeVar(TypeVarShape {
-                name: typevar.name(db).to_string(),
-                file: typevar.definition(db).map(|def| def.file(db)),
-                upper_bound: Box::new(upper_bound),
-            })
+            typevar_shape(db, tv, upper_bound)
         }
         Type::ModuleLiteral(_) => Shape::Module(ty.display(db, env).to_string()),
         Type::KnownInstance(
@@ -1095,6 +1124,42 @@ def g(s: S) -> None:
         assert!(matches!(var("b"), Shape::Instance(class, _) if class.name == "A"));
         assert_eq!(var("c"), Shape::Union(vec![Shape::Int, Shape::Str]));
         assert_eq!(var("s"), Shape::Str);
+    }
+
+    #[test]
+    fn a_test_narrows_the_bound_of_a_type_variable() {
+        let source = "\
+class A: ...
+
+def f[T: A | str](x: T) -> None:
+    if isinstance(x, str):
+        x
+    else:
+        x
+
+def g[T](y: T) -> None:
+    if isinstance(y, A):
+        y
+    elif y is not None:
+        y
+";
+        let bounds = |name| -> Vec<Shape> {
+            (shapes_of(source, name).into_iter())
+                .filter_map(|shape| match shape {
+                    Shape::TypeVar(var) => Some(*var.upper_bound),
+                    _ => None,
+                })
+                .collect()
+        };
+        let is =
+            |shape: &Shape, name| matches!(shape, Shape::Instance(class, _) if class.name == name);
+        let x = bounds("x");
+        assert_eq!(x.len(), 3, "{x:?}");
+        assert_eq!(x[1], Shape::Str);
+        assert!(is(&x[2], "A"), "{x:?}");
+        let y = bounds("y");
+        assert_eq!(y.len(), 4, "{y:?}");
+        assert!(is(&y[1], "A") && is(&y[3], "object"), "{y:?}");
     }
 
     #[test]
