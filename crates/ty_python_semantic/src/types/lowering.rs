@@ -18,7 +18,10 @@ use crate::types::class::CodeGeneratorKind;
 use crate::types::enums::enum_metadata;
 use crate::types::literal::LiteralValueTypeKind;
 use crate::types::set_theoretic::KnownUnion;
-use crate::types::{ClassBase, ClassLiteral, ClassType, KnownClass, KnownInstanceType, Type};
+use crate::types::{
+    ClassBase, ClassLiteral, ClassType, KnownClass, KnownInstanceType, Type,
+    TypeVarBoundOrConstraints,
+};
 use crate::{Db, ProgramEnvironment};
 
 /// A class, named by where it is defined.
@@ -36,6 +39,18 @@ pub struct DefId {
     pub file: File,
     pub range: TextRange,
     pub name: String,
+}
+
+/// A type variable other than `Self`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypeVarShape {
+    pub name: String,
+    /// The file that defines the variable, and `None` for a variable that
+    /// ty makes.
+    pub file: Option<File>,
+    /// The bound, the union of the constraints, or `object` for a variable
+    /// with neither.
+    pub upper_bound: Box<Shape>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,7 +81,7 @@ pub enum Shape {
     /// where the last of the parameters, as many as the count says, have
     /// a default.
     Callable(Vec<Shape>, Box<Shape>, usize),
-    TypeVar(String),
+    TypeVar(TypeVarShape),
     Union(Vec<Shape>),
     Module(String),
     /// A value that stands for a type in an annotation, as `A | B`, a
@@ -133,6 +148,12 @@ pub struct ArgBinding {
     pub parameter: Option<usize>,
     pub parameter_name: Option<String>,
     pub parameter_shape: Option<Shape>,
+}
+
+/// The shape of an instance of `object`.
+pub fn object_shape(model: &SemanticModel<'_>) -> Shape {
+    let (db, env) = (model.db(), model.program_environment());
+    shape(db, &env, KnownClass::Object.to_instance(db, &env))
 }
 
 /// The shape of `expr` at the point where it appears, after narrowing.
@@ -774,13 +795,26 @@ fn shape<'db>(db: &'db dyn Db, env: &ProgramEnvironment<'db>, ty: Type<'db>) -> 
                 _ => Shape::Other(ty.display(db, env).to_string()),
             }
         }
-        Type::TypeVar(tv) if tv.typevar(db).is_self(db) => {
-            match tv.typevar(db).upper_bound(db, env) {
-                Some(bound) => shape(db, env, bound),
-                None => Shape::TypeVar("Self".into()),
+        Type::TypeVar(tv) => {
+            let upper_bound = match tv.require_bound_or_constraints(db, env) {
+                TypeVarBoundOrConstraints::UpperBound(bound) => shape(db, env, bound),
+                TypeVarBoundOrConstraints::Constraints(constraints) => Shape::Union(
+                    (constraints.elements(db).iter())
+                        .map(|t| shape(db, env, *t))
+                        .collect(),
+                ),
+            };
+            let typevar = tv.typevar(db);
+            // `Self` is the class of the method.
+            if typevar.is_self(db) {
+                return upper_bound;
             }
+            Shape::TypeVar(TypeVarShape {
+                name: typevar.name(db).to_string(),
+                file: typevar.definition(db).map(|def| def.file(db)),
+                upper_bound: Box::new(upper_bound),
+            })
         }
-        Type::TypeVar(tv) => Shape::TypeVar(tv.typevar(db).name(db).to_string()),
         Type::ModuleLiteral(_) => Shape::Module(ty.display(db, env).to_string()),
         Type::KnownInstance(
             KnownInstanceType::TypeAliasType(_)
@@ -1029,6 +1063,37 @@ def f(i: int, x: float, b: bool, s: str, n: None) -> None:
         assert_eq!(shapes_of(source, "b"), [Shape::Bool]);
         assert_eq!(shapes_of(source, "s"), [Shape::Str]);
         assert_eq!(shapes_of(source, "n"), [Shape::None]);
+    }
+
+    #[test]
+    fn a_type_variable_has_its_upper_bound_and_its_file() {
+        let source = "\
+from typing import TypeVar
+S = TypeVar(\"S\", bound=str)
+
+class A: ...
+
+def f[T, B: A, C: (int, str)](t: T, b: B, c: C) -> None:
+    t; b; c
+
+def g(s: S) -> None:
+    s
+";
+        let var = |name| {
+            let shapes = shapes_of(source, name);
+            let [Shape::TypeVar(var)] = shapes.as_slice() else {
+                panic!("{shapes:?}")
+            };
+            assert_eq!(var.name, name.to_uppercase());
+            assert!(var.file.is_some());
+            (*var.upper_bound).clone()
+        };
+        assert!(
+            matches!(var("t"), Shape::Instance(class, _) if class.known == Some(KnownClass::Object))
+        );
+        assert!(matches!(var("b"), Shape::Instance(class, _) if class.name == "A"));
+        assert_eq!(var("c"), Shape::Union(vec![Shape::Int, Shape::Str]));
+        assert_eq!(var("s"), Shape::Str);
     }
 
     #[test]
