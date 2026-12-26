@@ -162,6 +162,29 @@ pub fn expr_shape<T: HasType + ?Sized>(model: &SemanticModel<'_>, expr: &T) -> O
     Some(shape(model.db(), &model.program_environment(), ty))
 }
 
+/// The shape of each constraint of the type variable that is the type of both
+/// `left` and `right`, and `None` when it has no constraints or when the two
+/// have other types. Values of the two have the type of one constraint, so
+/// an operator on them takes the pairs of each constraint alone.
+pub fn shared_constraints(
+    model: &SemanticModel<'_>,
+    left: &ast::Expr,
+    right: &ast::Expr,
+) -> Option<Vec<Shape>> {
+    let db = model.db();
+    let env = model.program_environment();
+    let (Type::TypeVar(left), Type::TypeVar(right)) =
+        (left.inferred_type(model)?, right.inferred_type(model)?)
+    else {
+        return None;
+    };
+    if left.identity(db) != right.identity(db) {
+        return None;
+    }
+    let constraints = left.typevar(db).constraints(db, &env)?;
+    Some(constraints.iter().map(|ty| shape(db, &env, *ty)).collect())
+}
+
 /// The shape that the annotation of `ann` declares.
 pub fn declared_shape(model: &SemanticModel<'_>, ann: &ast::StmtAnnAssign) -> Option<Shape> {
     let db = model.db();
@@ -1124,6 +1147,40 @@ def g(s: S) -> None:
         assert!(matches!(var("b"), Shape::Instance(class, _) if class.name == "A"));
         assert_eq!(var("c"), Shape::Union(vec![Shape::Int, Shape::Str]));
         assert_eq!(var("s"), Shape::Str);
+    }
+
+    #[test]
+    fn two_values_of_one_type_variable_share_its_constraints() {
+        struct Pairs<'a, 'm> {
+            model: &'a SemanticModel<'m>,
+            found: Vec<Option<Vec<Shape>>>,
+        }
+        impl<'a> SourceOrderVisitor<'a> for Pairs<'_, '_> {
+            fn visit_expr(&mut self, expr: &'a ast::Expr) {
+                if let ast::Expr::List(list) = expr
+                    && let [left, right] = list.elts.as_slice()
+                {
+                    self.found.push(shared_constraints(self.model, left, right));
+                }
+                source_order::walk_expr(self, expr);
+            }
+        }
+        // The two `T` are two variables.
+        let source = "\
+def f[T: (int, str), U: (int, str), B: int | str](a: T, b: T, c: U, d: B) -> None:
+    [a, b]; [a, c]; [d, d]; [a, 1]
+    def g[T: (int, str)](e: T) -> None:
+        [a, e]; [e, e]
+";
+        with_model(source, |model, module| {
+            let mut pairs = Pairs {
+                model,
+                found: Vec::new(),
+            };
+            pairs.visit_body(&module.body);
+            let both = || Some(vec![Shape::Int, Shape::Str]);
+            assert_eq!(pairs.found, [both(), None, None, None, None, both()]);
+        });
     }
 
     #[test]
