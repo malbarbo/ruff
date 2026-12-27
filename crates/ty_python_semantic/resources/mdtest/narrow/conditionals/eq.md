@@ -2545,6 +2545,31 @@ def f(x: int, y: Literal[1, True, 2]):
         reveal_type(y)  # revealed: Literal[1, True]
 ```
 
+A value that equals a boolean may be the integer `0` or `1`, so a broad integer keeps its type.
+
+```py
+def g(x: int, y: int | str, b: bool, bs: list[bool]):
+    if x == True:
+        reveal_type(x)  # revealed: int
+
+    if x == b:
+        reveal_type(x)  # revealed: int
+
+    if x != b:
+        pass
+    else:
+        reveal_type(x)  # revealed: int
+
+    if y == b:
+        reveal_type(y)  # revealed: int
+
+    if x in bs:
+        reveal_type(x)  # revealed: int
+
+    if x in (True, 2):
+        reveal_type(x)  # revealed: int
+```
+
 ## Integers and booleans with strict equality semantics
 
 With strict equality semantics, broad integers are preserved, while explicitly annotated literal

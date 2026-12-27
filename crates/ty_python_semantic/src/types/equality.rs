@@ -1682,7 +1682,13 @@ fn compare_literal_to_other<'db>(
         && literal_operand == LiteralOperand::Other
         && let Some(other_semantics) = unsafe_narrowable_builtin_semantics(db, other)
     {
-        return if literal_semantics == other_semantics {
+        // A plain `int` equals a `bool`, as in `1 == True`, without being one, so the target keeps
+        // its type. This is no matter of subclasses, which the assumption above is about.
+        return if matches!(literal, LiteralValueTypeKind::Bool(_))
+            && other_semantics == KnownComparisonSemantics::Int
+        {
+            ComparisonResult::CanNarrow(other)
+        } else if literal_semantics == other_semantics {
             literal_constraint()
         } else {
             operator.result_from_equality(false)
