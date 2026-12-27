@@ -721,6 +721,20 @@ fn typevar_shape(db: &dyn Db, tv: BoundTypeVarInstance<'_>, upper_bound: Shape) 
 }
 
 fn shape<'db>(db: &'db dyn Db, env: &ProgramEnvironment<'db>, ty: Type<'db>) -> Shape {
+    shape_within(db, env, ty, false)
+}
+
+/// The shape of `ty`, which is inside the value of a recursive alias when
+/// `in_recursive_alias`. A recursive alias has no end, so one inside another,
+/// or inside itself, is [`Shape::Any`]. The checker gives each expression that
+/// reads a value of it a type of its own, whose shape goes one level more.
+fn shape_within<'db>(
+    db: &'db dyn Db,
+    env: &ProgramEnvironment<'db>,
+    ty: Type<'db>,
+    in_recursive_alias: bool,
+) -> Shape {
+    let shape = |ty| shape_within(db, env, ty, in_recursive_alias);
     match ty {
         Type::LiteralValue(lit) => match lit.kind() {
             LiteralValueTypeKind::Int(i) => Shape::IntLit(i.as_i64()),
@@ -739,7 +753,7 @@ fn shape<'db>(db: &'db dyn Db, env: &ProgramEnvironment<'db>, ty: Type<'db>) -> 
                     .specialization(db)
                     .types(db)
                     .iter()
-                    .map(|t| shape(db, env, *t))
+                    .map(|t| shape(*t))
                     .collect(),
                 ClassType::NonGeneric(_) => Vec::new(),
             };
@@ -755,13 +769,9 @@ fn shape<'db>(db: &'db dyn Db, env: &ProgramEnvironment<'db>, ty: Type<'db>) -> 
                 Some(KnownClass::Dict) => Shape::Dict(arg(0), arg(1)),
                 Some(KnownClass::Tuple) => match inst.tuple_spec(db, env) {
                     Some(spec) => match spec.as_fixed_length() {
-                        Some(fixed) => Shape::Tuple(
-                            fixed
-                                .all_elements()
-                                .iter()
-                                .map(|t| shape(db, env, *t))
-                                .collect(),
-                        ),
+                        Some(fixed) => {
+                            Shape::Tuple(fixed.all_elements().iter().map(|t| shape(*t)).collect())
+                        }
                         None => Shape::TupleOf(arg(0)),
                     },
                     None => Shape::TupleOf(arg(0)),
@@ -772,7 +782,7 @@ fn shape<'db>(db: &'db dyn Db, env: &ProgramEnvironment<'db>, ty: Type<'db>) -> 
         // A `range` whose emptiness the checker knows is an instance of
         // `range`.
         Type::KnownInstance(known @ KnownInstanceType::Range { .. }) => {
-            shape(db, env, known.instance_fallback(db, env))
+            shape(known.instance_fallback(db, env))
         }
         // An instance of a protocol of a class, as `Iterator[int]`, has the
         // class and the type arguments of the class.
@@ -783,7 +793,7 @@ fn shape<'db>(db: &'db dyn Db, env: &ProgramEnvironment<'db>, ty: Type<'db>) -> 
                         .specialization(db)
                         .types(db)
                         .iter()
-                        .map(|t| shape(db, env, *t))
+                        .map(|t| shape(*t))
                         .collect(),
                     ClassType::NonGeneric(_) => Vec::new(),
                 };
@@ -792,7 +802,7 @@ fn shape<'db>(db: &'db dyn Db, env: &ProgramEnvironment<'db>, ty: Type<'db>) -> 
             None => Shape::Other(ty.display(db, env).to_string()),
         },
         Type::Union(u) if u.known(db) == Some(KnownUnion::Float) => Shape::Float,
-        Type::Union(u) => Shape::Union(u.elements(db).iter().map(|t| shape(db, env, *t)).collect()),
+        Type::Union(u) => Shape::Union(u.elements(db).iter().map(|t| shape(*t)).collect()),
         // A test such as `isinstance(x, str)` narrows a type variable to
         // `T & str` or `T & ~str`, which is the variable with a narrower
         // bound.
@@ -800,16 +810,16 @@ fn shape<'db>(db: &'db dyn Db, env: &ProgramEnvironment<'db>, ty: Type<'db>) -> 
             let upper_bound = match i.with_expanded_typevars_and_newtypes(db, env) {
                 // Only `object` has no positive part.
                 Type::Intersection(bound) if bound.positive(db).is_empty() => {
-                    shape(db, env, KnownClass::Object.to_instance(db, env))
+                    shape(KnownClass::Object.to_instance(db, env))
                 }
-                bound => shape(db, env, bound),
+                bound => shape(bound),
             };
             typevar_shape(db, tv, upper_bound)
         }
         // A test such as `x == 0` narrows `int` to `int & ~Literal[0]`. The
         // negative part only removes values, so the value keeps its shape.
         Type::Intersection(i) => match i.positive(db).iter().collect::<Vec<_>>().as_slice() {
-            [one] => shape(db, env, **one),
+            [one] => shape(**one),
             _ => Shape::Other(ty.display(db, env).to_string()),
         },
         Type::ClassLiteral(c) => Shape::Class(class_id(db, c)),
@@ -824,13 +834,13 @@ fn shape<'db>(db: &'db dyn Db, env: &ProgramEnvironment<'db>, ty: Type<'db>) -> 
         }
         Type::BoundMethod(m) => match m.function(db) {
             Some(f) => Shape::BoundMethod(
-                Box::new(shape(db, env, m.self_instance(db))),
+                Box::new(shape(m.self_instance(db))),
                 def_id(db, f.definition(db), f.name(db).as_str()),
             ),
             // The type of an attribute keeps the signature of the method that
             // an assignment gives it, and not the function.
             None => match m.into_callable_type(db) {
-                Some(callable) => shape(db, env, Type::Callable(callable)),
+                Some(callable) => shape(Type::Callable(callable)),
                 None => Shape::Other(ty.display(db, env).to_string()),
             },
         },
@@ -840,9 +850,9 @@ fn shape<'db>(db: &'db dyn Db, env: &ProgramEnvironment<'db>, ty: Type<'db>) -> 
                 [sig] => Shape::Callable(
                     sig.parameters()
                         .iter()
-                        .map(|p| shape(db, env, p.annotated_type()))
+                        .map(|p| shape(p.annotated_type()))
                         .collect(),
-                    Box::new(shape(db, env, sig.return_ty)),
+                    Box::new(shape(sig.return_ty)),
                     sig.parameters()
                         .iter()
                         .rev()
@@ -854,10 +864,10 @@ fn shape<'db>(db: &'db dyn Db, env: &ProgramEnvironment<'db>, ty: Type<'db>) -> 
         }
         Type::TypeVar(tv) => {
             let upper_bound = match tv.require_bound_or_constraints(db, env) {
-                TypeVarBoundOrConstraints::UpperBound(bound) => shape(db, env, bound),
+                TypeVarBoundOrConstraints::UpperBound(bound) => shape(bound),
                 TypeVarBoundOrConstraints::Constraints(constraints) => Shape::Union(
                     (constraints.elements(db).iter())
-                        .map(|t| shape(db, env, *t))
+                        .map(|t| shape(*t))
                         .collect(),
                 ),
             };
@@ -879,20 +889,25 @@ fn shape<'db>(db: &'db dyn Db, env: &ProgramEnvironment<'db>, ty: Type<'db>) -> 
             | KnownInstanceType::Callable(_)
             | KnownInstanceType::LiteralStringAlias(_),
         ) => Shape::TypeForm,
-        Type::NewTypeInstance(newtype) => shape(db, env, newtype.concrete_base_type(db)),
+        Type::NewTypeInstance(newtype) => shape(newtype.concrete_base_type(db)),
         // An alias keeps the union it names, so `type Number = int | float` stays a union where
         // the annotation `float` gives `Shape::Float`.
-        Type::TypeAlias(alias) => match alias.value_type(db) {
-            Type::Union(u) => {
-                Shape::Union(u.elements(db).iter().map(|t| shape(db, env, *t)).collect())
+        Type::TypeAlias(alias) => {
+            let recursive = alias.is_recursive(db);
+            if recursive && in_recursive_alias {
+                return Shape::Any;
             }
-            value => shape(db, env, value),
-        },
+            let shape = |ty| shape_within(db, env, ty, in_recursive_alias || recursive);
+            match alias.value_type(db) {
+                Type::Union(u) => Shape::Union(u.elements(db).iter().map(|t| shape(*t)).collect()),
+                value => shape(value),
+            }
+        }
         // A `TypedDict` is a `dict` when the program runs. Its keys are `str`,
         // and each key has a value of its own type.
         Type::TypedDict(_) => Shape::Dict(
             Box::new(Shape::Str),
-            Box::new(shape(db, env, KnownClass::Object.to_instance(db, env))),
+            Box::new(shape(KnownClass::Object.to_instance(db, env))),
         ),
         Type::Never => Shape::Never,
         Type::Dynamic(_) => Shape::Any,
@@ -1648,6 +1663,38 @@ Alias; Union; Id; Dir; T
         for name in ["Alias", "Union", "Id", "Dir", "T"] {
             assert_eq!(shapes_of(source, name), [Shape::TypeForm], "{name}");
         }
+    }
+
+    #[test]
+    fn a_recursive_alias_inside_a_recursive_alias_is_any() {
+        let source = "\
+type Pair[X] = tuple[X, X]
+type T = list[T] | Pair[int]
+type A = list[B] | int
+type B = dict[str, A]
+type G[X] = list[G[list[X]]] | X
+def f(t: T, ts: list[T], a: A, b: B, g: G[int]):
+    t
+    ts
+    a
+    b
+    g
+";
+        let list = |item| Shape::List(Box::new(item));
+        let t = Shape::Union(vec![
+            list(Shape::Any),
+            Shape::Tuple(vec![Shape::Int, Shape::Int]),
+        ]);
+        assert_eq!(shapes_of(source, "t"), std::slice::from_ref(&t));
+        assert_eq!(shapes_of(source, "ts"), [list(t)]);
+        let ints = Shape::Union(vec![list(Shape::Any), Shape::Int]);
+        assert_eq!(shapes_of(source, "a"), std::slice::from_ref(&ints));
+        let str = Box::new(Shape::Str);
+        assert_eq!(
+            shapes_of(source, "b"),
+            [Shape::Dict(str, Box::new(Shape::Any))]
+        );
+        assert_eq!(shapes_of(source, "g"), [ints]);
     }
 
     #[test]
