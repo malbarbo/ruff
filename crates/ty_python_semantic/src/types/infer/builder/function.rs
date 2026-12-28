@@ -64,7 +64,7 @@ use ruff_python_edits::unwrapped_call_argument;
 use ty_module_resolver::{ImportingFile, ModuleName, resolve_module};
 use ty_python_core::{
     Truthiness,
-    definition::{Definition, DefinitionKind},
+    definition::{Definition, DefinitionKind, only_binds},
     scope::NodeWithScopeRef,
 };
 
@@ -1195,11 +1195,16 @@ impl<'db, 'ast> TypeInferenceBuilder<'db, 'ast> {
             }
 
             if let Some(definition) = definition {
-                self.add_declaration_with_binding(
-                    parameter.into(),
-                    definition,
-                    &DeclaredAndInferredType::are_the_same_type(declared_ty),
-                );
+                if only_binds(annotation) {
+                    self.add_binding(parameter.into(), definition)
+                        .insert(self, declared_ty);
+                } else {
+                    self.add_declaration_with_binding(
+                        parameter.into(),
+                        definition,
+                        &DeclaredAndInferredType::are_the_same_type(declared_ty),
+                    );
+                }
             }
         } else if let Some(definition) = definition {
             let ty = if let Some(default_expr) = default_expr {

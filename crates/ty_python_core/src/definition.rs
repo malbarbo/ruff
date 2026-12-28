@@ -1346,7 +1346,8 @@ impl ParameterDefinitionNodeKind {
                     .node(module)
                     .parameter
                     .annotation
-                    .is_some()
+                    .as_deref()
+                    .is_some_and(|annotation| !only_binds(annotation))
                 {
                     DefinitionCategory::DeclarationAndBinding
                 } else {
@@ -1369,6 +1370,29 @@ impl ParameterDefinitionNodeKind {
                 .as_deref(),
         }
     }
+}
+
+/// Returns `true` if `annotation` is `__spython_Annotated[T, "binds"]`, the
+/// mark of spython for a parameter that the function assigns a value of
+/// another type, `false` otherwise. The parameter binds a value of `T`
+/// without a declaration, and a call still has to give a `T`. The index has
+/// no types when it asks, so the test reads the name, which spython keeps
+/// for itself.
+pub fn only_binds(annotation: &ast::Expr) -> bool {
+    let ast::Expr::Subscript(subscript) = annotation else {
+        return false;
+    };
+    let ast::Expr::Name(name) = &*subscript.value else {
+        return false;
+    };
+    let ast::Expr::Tuple(items) = &*subscript.slice else {
+        return false;
+    };
+    name.id == "__spython_Annotated"
+        && matches!(
+            items.elts.last(),
+            Some(ast::Expr::StringLiteral(text)) if text.value == *"binds"
+        )
 }
 
 #[derive(Clone, Debug, get_size2::GetSize)]

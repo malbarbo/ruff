@@ -250,3 +250,50 @@ accepts_object(object_)
 accepts_integer(object_)  # error: [invalid-argument-type]
 accepts_object(integer)  # error: [invalid-argument-type]
 ```
+
+## A parameter that only binds
+
+spython writes `__spython_Annotated[T, "binds"]` for a parameter of the standard library that the
+function assigns a value of another type. The parameter has no declared type in the body, and a call
+still has to give a `T`.
+
+```py
+from typing import Annotated as __spython_Annotated
+from typing import Annotated, Literal
+
+def marked(x: __spython_Annotated[int, "binds"], y: __spython_Annotated[int, "binds"] = 0) -> None:
+    reveal_type(x)  # revealed: int
+    if y:
+        x = "a"
+        reveal_type(x)  # revealed: Literal["a"]
+    reveal_type(x)  # revealed: int | Literal["a"]
+
+    def inner() -> None:
+        reveal_type(x)  # revealed: int | Literal["a"]
+
+marked(1)
+marked("a")  # error: [invalid-argument-type]
+reveal_type(marked)  # revealed: def marked(x: int, y: int = 0) -> None
+
+# error: [invalid-parameter-default]
+def default(x: __spython_Annotated[int, "binds"] = "a") -> None: ...
+```
+
+A parameter with another annotation keeps its declared type.
+
+```py
+def plain(x: int) -> None:
+    x = "a"  # error: [invalid-assignment]
+
+def annotated(x: Annotated[int, "binds"]) -> None:
+    x = "a"  # error: [invalid-assignment]
+
+def other(x: __spython_Annotated[int, "other"]) -> None:
+    x = "a"  # error: [invalid-assignment]
+
+def literal(x: Literal["a", "binds"]) -> None:
+    x = 1  # error: [invalid-assignment]
+
+def variadic(*xs: __spython_Annotated[int, "binds"]) -> None:
+    xs = "a"  # error: [invalid-assignment]
+```
