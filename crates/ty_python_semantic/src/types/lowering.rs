@@ -18,6 +18,7 @@ use crate::types::class::CodeGeneratorKind;
 use crate::types::enums::enum_metadata;
 use crate::types::literal::LiteralValueTypeKind;
 use crate::types::set_theoretic::KnownUnion;
+use crate::types::signatures::Signature;
 use crate::types::{
     BoundTypeVarInstance, ClassBase, ClassLiteral, ClassType, IntersectionType, KnownClass,
     KnownInstanceType, Type, TypeVarBoundOrConstraints,
@@ -689,6 +690,64 @@ fn class_id(db: &dyn Db, class: ClassLiteral<'_>) -> ClassId {
     }
 }
 
+/// The shape of a callable with the signature `sig`, whose types have the
+/// shapes that `shape` gives.
+fn signature_shape<'db>(shape: &dyn Fn(Type<'db>) -> Shape, sig: &Signature<'db>) -> Shape {
+    let params = sig.parameters();
+    Shape::Callable(
+        (params.iter()).map(|p| shape(p.annotated_type())).collect(),
+        Box::new(shape(sig.return_ty)),
+        (params.iter().rev())
+            .take_while(|p| p.has_default())
+            .count(),
+    )
+}
+
+/// The shape of a callable with the overloads `sigs`: the one of the
+/// implementation of their function, or the one that every overload has, as
+/// the two of `str.lower`. `None` when there is neither.
+fn overloads_shape<'db>(
+    db: &'db dyn Db,
+    env: &ProgramEnvironment<'db>,
+    shape: &dyn Fn(Type<'db>) -> Shape,
+    sigs: &[&Signature<'db>],
+) -> Option<Shape> {
+    let (first, rest) = sigs.split_first()?;
+    if let Some(sig) = (first.definition()).and_then(|def| implementation(db, env, def)) {
+        return Some(signature_shape(shape, sig));
+    }
+    let callable = signature_shape(shape, first);
+    (rest.iter())
+        .all(|sig| signature_shape(shape, sig) == callable)
+        .then_some(callable)
+}
+
+/// The signature of the implementation of the function of a module or of a
+/// function that has `overload` among its overloads. A method is left out,
+/// since the signature of its value has no `self`.
+fn implementation<'db>(
+    db: &'db dyn Db,
+    env: &ProgramEnvironment<'db>,
+    overload: Definition<'db>,
+) -> Option<&'db Signature<'db>> {
+    let scope = overload.scope(db);
+    if scope.node(db).as_class().is_some() {
+        return None;
+    }
+    let use_def = ty_python_core::use_def_map(db, scope);
+    let bindings = use_def.end_of_scope_bindings(overload.place(db));
+    let place = place_from_bindings(db, env, bindings).place;
+    let Type::FunctionLiteral(function) = place.ignore_possibly_undefined()? else {
+        return None;
+    };
+    if !function.literal(db).has_separate_implementation(db) {
+        return None;
+    }
+    (function.signature(db).iter())
+        .any(|known| known.definition() == Some(overload))
+        .then(|| function.last_definition_signature(db))
+}
+
 fn def_id(db: &dyn Db, def: ty_python_core::definition::Definition<'_>, name: &str) -> DefId {
     let file = def.file(db);
     let module = ruff_db::parsed::parsed_module(db, def.scope(db).python_file(db)).load(db);
@@ -846,21 +905,11 @@ fn shape_within<'db>(
         },
         Type::Callable(c) => {
             let sigs: Vec<_> = c.signatures(db).iter().collect();
-            match sigs.as_slice() {
-                [sig] => Shape::Callable(
-                    sig.parameters()
-                        .iter()
-                        .map(|p| shape(p.annotated_type()))
-                        .collect(),
-                    Box::new(shape(sig.return_ty)),
-                    sig.parameters()
-                        .iter()
-                        .rev()
-                        .take_while(|p| p.has_default())
-                        .count(),
-                ),
-                _ => Shape::Other(ty.display(db, env).to_string()),
-            }
+            let callable = match sigs.as_slice() {
+                [sig] => Some(signature_shape(&shape, sig)),
+                sigs => overloads_shape(db, env, &shape, sigs),
+            };
+            callable.unwrap_or_else(|| Shape::Other(ty.display(db, env).to_string()))
         }
         Type::TypeVar(tv) => {
             let upper_bound = match tv.require_bound_or_constraints(db, env) {
@@ -1631,6 +1680,53 @@ f('a')
             assert!(call_bindings(model, call).is_none());
             assert_eq!(expr_shape(model, &*stmt.value), Some(Shape::Str));
         });
+    }
+
+    #[test]
+    fn an_overloaded_function_in_a_list_has_the_shape_of_its_implementation() {
+        let source = "\
+from typing import overload
+@overload
+def f(x: int) -> int: ...
+@overload
+def f(x: str, y: int) -> str: ...
+def f(x: int | str, y: int = 0) -> int | str:
+    return x
+fs = [f]
+fs
+";
+        let union = Shape::Union(vec![Shape::Int, Shape::Str]);
+        let callable = Shape::Callable(vec![union.clone(), Shape::Int], Box::new(union), 1);
+        assert_eq!(shapes_of(source, "fs"), [Shape::List(Box::new(callable))]);
+    }
+
+    #[test]
+    fn a_recursive_alias_of_a_callable_has_a_shape() {
+        let source = "\
+from typing import Callable
+type F = Callable[[F], int]
+def f(x: F) -> None:
+    x
+";
+        let shapes = shapes_of(source, "x");
+        assert!(
+            matches!(shapes.as_slice(), [Shape::Callable(_, ret, 0)] if **ret == Shape::Int),
+            "{shapes:?}"
+        );
+    }
+
+    #[test]
+    fn overloads_with_one_shape_have_the_shape() {
+        let lower = Shape::Callable(vec![Shape::Str], Box::new(Shape::Str), 0);
+        assert_eq!(
+            shapes_of("ms = [str.lower]\nms\n", "ms"),
+            [Shape::List(Box::new(lower))]
+        );
+        let shapes = shapes_of("ms = [str.join, str.split]\nms\n", "ms");
+        let [Shape::List(item)] = shapes.as_slice() else {
+            panic!("a list");
+        };
+        assert!(!matches!(**item, Shape::Callable(..)), "{item:?}");
     }
 
     #[test]
