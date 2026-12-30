@@ -567,7 +567,7 @@ pub fn builtins_satisfying(
 pub fn call_target(model: &SemanticModel<'_>, call: &ast::ExprCall) -> Option<CallTarget> {
     let db = model.db();
     let env = model.program_environment();
-    let callee = call.func.inferred_type(model)?;
+    let callee = known_part(db, call.func.inferred_type(model)?);
     Some(match callee {
         Type::FunctionLiteral(f) => {
             CallTarget::Function(def_id(db, f.definition(db), f.name(db).as_str()))
@@ -596,7 +596,8 @@ pub fn call_target(model: &SemanticModel<'_>, call: &ast::ExprCall) -> Option<Ca
 pub fn call_bindings(model: &SemanticModel<'_>, call: &ast::ExprCall) -> Option<Vec<ArgBinding>> {
     let db = model.db();
     let env = model.program_environment();
-    let function = match call.func.inferred_type(model)? {
+    let callee = known_part(db, call.func.inferred_type(model)?);
+    let function = match callee {
         Type::FunctionLiteral(f) => Some(f),
         Type::BoundMethod(m) => m.function(db),
         _ => None,
@@ -604,7 +605,7 @@ pub fn call_bindings(model: &SemanticModel<'_>, call: &ast::ExprCall) -> Option<
     if function.is_some_and(|f| f.literal(db).has_separate_implementation(db)) {
         return None;
     }
-    let details = crate::types::ide_support::resolved_call_signature(model, call)?;
+    let details = crate::types::ide_support::resolved_signature(model, callee, call)?;
     Some(
         details
             .argument_to_parameter_mapping
@@ -626,7 +627,7 @@ pub fn call_bindings(model: &SemanticModel<'_>, call: &ast::ExprCall) -> Option<
 pub fn attribute_owner(model: &SemanticModel<'_>, attr: &ast::ExprAttribute) -> Option<ClassId> {
     let db = model.db();
     let env = model.program_environment();
-    let receiver = attr.value.inferred_type(model)?;
+    let receiver = known_part(db, attr.value.inferred_type(model)?);
     let class = match receiver {
         Type::NominalInstance(i) => i.class(db, &env).class_literal(db),
         Type::ClassLiteral(c) => c,
@@ -758,6 +759,21 @@ fn def_id(db: &dyn Db, def: ty_python_core::definition::Definition<'_>, name: &s
     }
 }
 
+/// The part of `ty` that is not dynamic, when `ty` is an intersection with one
+/// such positive part, and `ty` itself otherwise. The test
+/// `isinstance(a, str)` narrows an `Any` to `Any & str`, and `a.upper` is then
+/// `Any` and the method of `str`.
+fn known_part<'db>(db: &'db dyn Db, ty: Type<'db>) -> Type<'db> {
+    let Type::Intersection(i) = ty else {
+        return ty;
+    };
+    let (dynamic, known): (Vec<_>, Vec<_>) = i.iter_positive(db).partition(Type::is_dynamic);
+    match known.as_slice() {
+        [one] if !dynamic.is_empty() => *one,
+        _ => ty,
+    }
+}
+
 /// The type variable other than `Self` among the positive elements of
 /// `intersection`, if it has one.
 fn positive_typevar<'db>(
@@ -877,9 +893,12 @@ fn shape_within<'db>(
         }
         // A test such as `x == 0` narrows `int` to `int & ~Literal[0]`. The
         // negative part only removes values, so the value keeps its shape.
-        Type::Intersection(i) => match i.positive(db).iter().collect::<Vec<_>>().as_slice() {
-            [one] => shape(**one),
-            _ => Shape::Other(ty.display(db, env).to_string()),
+        Type::Intersection(i) => match known_part(db, ty) {
+            Type::Intersection(_) => match i.positive(db).iter().collect::<Vec<_>>().as_slice() {
+                [one] => shape(**one),
+                _ => Shape::Other(ty.display(db, env).to_string()),
+            },
+            one => shape(one),
         },
         Type::ClassLiteral(c) => Shape::Class(class_id(db, c)),
         Type::GenericAlias(a) => Shape::Class(class_id(db, ClassLiteral::Static(a.origin(db)))),
@@ -1373,6 +1392,35 @@ def f(r: int | None) -> int:
     }
 
     #[test]
+    fn a_test_gives_the_shape_of_a_dynamic_value() {
+        let source = "
+from typing import Any
+
+def f(x: Any, y) -> None:
+    if isinstance(x, int):
+        x
+    if not isinstance(x, int):
+        x
+    if isinstance(x, list):
+        x
+    if isinstance(y, str):
+        y
+";
+        assert_eq!(
+            shapes_of(source, "x"),
+            [
+                Shape::Any,
+                Shape::Int,
+                Shape::Any,
+                Shape::Any,
+                Shape::Any,
+                Shape::List(Box::new(Shape::Any)),
+            ]
+        );
+        assert_eq!(shapes_of(source, "y"), [Shape::Any, Shape::Str]);
+    }
+
+    #[test]
     fn narrowing_by_equality_keeps_the_shape() {
         let source = "\
 def f(r: int | None, s: str) -> int:
@@ -1589,6 +1637,40 @@ f(1).m(k=2)
                 panic!()
             };
             assert_eq!(def.name, "f");
+            assert_eq!(attribute_owner(model, attr).unwrap().name, "A");
+        });
+    }
+
+    #[test]
+    fn a_call_on_a_narrowed_dynamic_value_has_its_target() {
+        let source = "\
+from typing import Any
+class A:
+    def m(self, k: int) -> int:
+        return k
+def f(a: Any) -> None:
+    if isinstance(a, A):
+        a.m(k=2)
+";
+        with_model(source, |model, module| {
+            let ast::Stmt::FunctionDef(f) = &module.body[2] else {
+                panic!()
+            };
+            let ast::Stmt::If(test) = &f.body[0] else {
+                panic!()
+            };
+            let ast::Stmt::Expr(stmt) = &test.body[0] else {
+                panic!()
+            };
+            let call = stmt.value.as_call_expr().unwrap();
+            let Some(CallTarget::Method { class, def, .. }) = call_target(model, call) else {
+                panic!()
+            };
+            assert_eq!((class.name.as_str(), def.name.as_str()), ("A", "m"));
+            let bindings = call_bindings(model, call).unwrap();
+            assert_eq!(bindings[0].parameter_name.as_deref(), Some("k"));
+            assert_eq!(bindings[0].parameter_shape, Some(Shape::Int));
+            let attr = call.func.as_attribute_expr().unwrap();
             assert_eq!(attribute_owner(model, attr).unwrap().name, "A");
         });
     }

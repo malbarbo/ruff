@@ -1582,8 +1582,16 @@ pub fn resolved_call_signature<'db>(
     model: &SemanticModel<'db>,
     call_expr: &ast::ExprCall,
 ) -> Option<CallSignatureDetails<'db>> {
+    resolved_signature(model, call_expr.func.inferred_type(model)?, call_expr)
+}
+
+/// [`resolved_call_signature`] for a call of a value of `func_type`.
+pub(crate) fn resolved_signature<'db>(
+    model: &SemanticModel<'db>,
+    func_type: Type<'db>,
+    call_expr: &ast::ExprCall,
+) -> Option<CallSignatureDetails<'db>> {
     let db = model.db();
-    let func_type = call_expr.func.inferred_type(model)?;
     let env = &model.program_environment();
     let callable_type = func_type.try_upcast_to_callable(db, env)?.to_type(db, env);
 
