@@ -163,6 +163,24 @@ pub fn expr_shape<T: HasType + ?Sized>(model: &SemanticModel<'_>, expr: &T) -> O
     Some(shape(model.db(), &model.program_environment(), ty))
 }
 
+/// Returns `true` if only a test, as `hasattr(x, "name")`, tells that the object
+/// of `attr` has the attribute, in one of the types of a union at least, `false`
+/// otherwise.
+pub fn is_tested_attribute(model: &SemanticModel<'_>, attr: &ast::ExprAttribute) -> bool {
+    fn is_tested<'db>(db: &'db dyn Db, ty: Type<'db>, name: &str) -> bool {
+        match ty {
+            Type::Union(union) => (union.elements(db).iter()).any(|ty| is_tested(db, *ty, name)),
+            Type::Intersection(i) => i.iter_positive(db).any(|ty| is_tested(db, ty, name)),
+            Type::ProtocolInstance(protocol) => {
+                protocol.class_origin(db).is_none()
+                    && protocol.interface(db).includes_member(db, name)
+            }
+            _ => false,
+        }
+    }
+    (attr.value.inferred_type(model)).is_some_and(|ty| is_tested(model.db(), ty, &attr.attr))
+}
+
 /// The shape of each constraint of the type variable that is the type of both
 /// `left` and `right`, and `None` when it has no constraints or when the two
 /// have other types. Values of the two have the type of one constraint, so
@@ -762,15 +780,31 @@ fn def_id(db: &dyn Db, def: ty_python_core::definition::Definition<'_>, name: &s
 /// The part of `ty` that is not dynamic, when `ty` is an intersection with one
 /// such positive part, and `ty` itself otherwise. The test
 /// `isinstance(a, str)` narrows an `Any` to `Any & str`, and `a.upper` is then
-/// `Any` and the method of `str`.
+/// `Any` and the method of `str`. The tests `hasattr(a, "x")` and `callable(a)`
+/// tell what `a` has, and not its type.
 fn known_part<'db>(db: &'db dyn Db, ty: Type<'db>) -> Type<'db> {
     let Type::Intersection(i) = ty else {
         return ty;
     };
-    let (dynamic, known): (Vec<_>, Vec<_>) = i.iter_positive(db).partition(Type::is_dynamic);
-    match known.as_slice() {
-        [one] if !dynamic.is_empty() => *one,
+    let (dynamic, known): (Vec<_>, Vec<_>) =
+        (i.iter_positive(db)).partition(|ty| ty.is_dynamic() || is_structural_test(db, *ty));
+    match (known.as_slice(), dynamic.as_slice()) {
+        ([one], [_, ..]) | ([], [one, _, ..]) => *one,
         _ => ty,
+    }
+}
+
+/// Returns `true` if `ty` is the type that `hasattr(x, "name")` or `callable(x)`
+/// gives to an `x` of the type `object`, `false` otherwise. The type of the
+/// second is a `Callable[..., object]`, which tells no parameter of the value.
+fn is_structural_test<'db>(db: &'db dyn Db, ty: Type<'db>) -> bool {
+    match ty {
+        Type::ProtocolInstance(protocol) => protocol.class_origin(db).is_none(),
+        Type::Callable(callable) => (callable.signatures(db).iter()).all(|sig| {
+            let params = sig.parameters();
+            params.is_top() || params.is_fully_gradual()
+        }),
+        _ => false,
     }
 }
 
@@ -811,6 +845,7 @@ fn shape_within<'db>(
 ) -> Shape {
     let shape = |ty| shape_within(db, env, ty, in_recursive_alias);
     match ty {
+        ty if is_structural_test(db, ty) => Shape::Any,
         Type::LiteralValue(lit) => match lit.kind() {
             LiteralValueTypeKind::Int(i) => Shape::IntLit(i.as_i64()),
             LiteralValueTypeKind::Bool(b) => Shape::BoolLit(b),
@@ -1418,6 +1453,84 @@ def f(x: Any, y) -> None:
             ]
         );
         assert_eq!(shapes_of(source, "y"), [Shape::Any, Shape::Str]);
+    }
+
+    #[test]
+    fn a_test_of_an_attribute_or_of_a_call_leaves_the_type_of_the_value() {
+        let source = "
+from typing import Any
+
+class A:
+    k: int = 1
+
+def f(x: Any, y: object, z: A, w: int | str) -> None:
+    if hasattr(x, 'n'):
+        x
+    if callable(x):
+        x
+    if hasattr(y, 'n'):
+        y
+    if hasattr(y, 'n') and hasattr(y, 'm'):
+        y
+    if callable(y):
+        y
+    if hasattr(z, 'n'):
+        z
+    if callable(z):
+        z
+    if hasattr(w, 'n'):
+        w
+";
+        assert_eq!(shapes_of(source, "x"), vec![Shape::Any; 4]);
+        let object = shapes_of(source, "y").remove(0);
+        assert_eq!(
+            shapes_of(source, "y"),
+            [
+                object.clone(),
+                Shape::Any,
+                object.clone(),
+                Shape::Any,
+                Shape::Any,
+                object,
+                Shape::Any,
+            ]
+        );
+        let class = shapes_of(source, "z").remove(0);
+        assert_eq!(shapes_of(source, "z"), vec![class; 4]);
+        let numbers = Shape::Union(vec![Shape::Int, Shape::Str]);
+        assert_eq!(shapes_of(source, "w"), [numbers.clone(), numbers]);
+    }
+
+    #[test]
+    fn an_attribute_that_only_a_test_tells() {
+        let source = "
+class A:
+    k: int = 1
+
+def f(y: object, z: A, w: A | int) -> None:
+    if hasattr(y, 'n'):
+        y.n
+    if hasattr(z, 'n'):
+        z.n
+        z.k
+    if hasattr(z, 'k'):
+        z.k
+    if hasattr(w, 'n'):
+        w.n
+    if hasattr(w, 'k'):
+        w.k
+";
+        with_model(source, |model, module| {
+            let def = module.body[1].as_function_def_stmt().unwrap();
+            let tested: Vec<bool> = (def.body.iter())
+                .flat_map(|stmt| &stmt.as_if_stmt().unwrap().body)
+                .map(|stmt| {
+                    let value = &stmt.as_expr_stmt().unwrap().value;
+                    is_tested_attribute(model, value.as_attribute_expr().unwrap())
+                })
+                .collect();
+            assert_eq!(tested, [true, true, false, false, true, true]);
+        });
     }
 
     #[test]
