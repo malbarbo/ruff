@@ -6,6 +6,7 @@
 use ruff_db::files::File;
 use ruff_python_ast as ast;
 use ruff_text_size::{Ranged, TextRange};
+use ty_module_resolver::file_to_module;
 use ty_python_core::ast_ids::HasScopedUseId;
 use ty_python_core::definition::Definition;
 use ty_python_core::{place_table, semantic_index};
@@ -82,9 +83,12 @@ pub enum Shape {
     /// where the last of the parameters, as many as the count says, have
     /// a default.
     Callable(Vec<Shape>, Box<Shape>, usize),
-    /// A callable whose signature has `*args` or `**kwargs`. The one of
-    /// `Callable[..., int]` is [`Shape::Any`].
-    VariadicCallable,
+    /// A callable that binds the arguments of a call when it runs: one whose
+    /// signature has `*args` or `**kwargs`, or the one of a method with a
+    /// default or a keyword-only parameter, which an override may change. A
+    /// method of a stub or of the prelude of spython is no such one. The shape
+    /// of `Callable[..., int]` is [`Shape::Any`].
+    RunTimeCallable,
     TypeVar(TypeVarShape),
     Union(Vec<Shape>),
     Module(String),
@@ -712,12 +716,32 @@ fn class_id(db: &dyn Db, class: ClassLiteral<'_>) -> ClassId {
     }
 }
 
+/// Returns `true` if `def` is in a module of the prelude of spython, whose
+/// methods have no override in a program, `false` otherwise.
+fn is_of_prelude(db: &dyn Db, def: Definition<'_>) -> bool {
+    file_to_module(db, def.program_file(db).resolver_file(db))
+        .is_some_and(|module| module.name(db).components().next() == Some("__spython_prelude__"))
+}
+
 /// The shape of a callable with the signature `sig`, whose types have the
 /// shapes that `shape` gives.
-fn signature_shape<'db>(shape: &dyn Fn(Type<'db>) -> Shape, sig: &Signature<'db>) -> Shape {
+fn signature_shape<'db>(
+    db: &'db dyn Db,
+    shape: &dyn Fn(Type<'db>) -> Shape,
+    sig: &Signature<'db>,
+) -> Shape {
     let params = sig.parameters();
-    if (params.iter()).any(|p| p.is_variadic() || p.is_keyword_variadic()) {
-        return Shape::VariadicCallable;
+    let of_method = (sig.definition()).is_some_and(|def| {
+        !def.file(db).is_stub(db)
+            && !is_of_prelude(db, def)
+            && def.scope(db).node(db).scope_kind().is_class()
+    });
+    if (params.iter()).any(|p| {
+        p.is_variadic()
+            || p.is_keyword_variadic()
+            || of_method && (p.has_default() || p.is_keyword_only())
+    }) {
+        return Shape::RunTimeCallable;
     }
     Shape::Callable(
         (params.iter()).map(|p| shape(p.annotated_type())).collect(),
@@ -739,11 +763,11 @@ fn overloads_shape<'db>(
 ) -> Option<Shape> {
     let (first, rest) = sigs.split_first()?;
     if let Some(sig) = (first.definition()).and_then(|def| implementation(db, env, def)) {
-        return Some(signature_shape(shape, sig));
+        return Some(signature_shape(db, shape, sig));
     }
-    let callable = signature_shape(shape, first);
+    let callable = signature_shape(db, shape, first);
     (rest.iter())
-        .all(|sig| signature_shape(shape, sig) == callable)
+        .all(|sig| signature_shape(db, shape, sig) == callable)
         .then_some(callable)
 }
 
@@ -966,7 +990,7 @@ fn shape_within<'db>(
         Type::Callable(c) => {
             let sigs: Vec<_> = c.signatures(db).iter().collect();
             let callable = match sigs.as_slice() {
-                [sig] => Some(signature_shape(&shape, sig)),
+                [sig] => Some(signature_shape(db, &shape, sig)),
                 sigs => overloads_shape(db, env, &shape, sigs),
             };
             callable.unwrap_or_else(|| Shape::Other(ty.display(db, env).to_string()))
@@ -1088,7 +1112,7 @@ mod tests {
     fn an_attribute_with_a_bound_method_has_the_shape_of_a_callable() {
         let source = "\
 class C:
-    def m(self, x: str, n: int = 0) -> bool: ...
+    def m(self, x: str, n: int) -> bool: ...
     def __init__(self, xs: list[str]) -> None:
         self.f = self.m
         self.g = xs.append
@@ -1104,7 +1128,7 @@ class C:
             assert_eq!(
                 shapes,
                 [
-                    ("f", callable(&[Shape::Str, Shape::Int], Shape::Bool, 1)),
+                    ("f", callable(&[Shape::Str, Shape::Int], Shape::Bool, 0)),
                     ("g", callable(&[Shape::Str], Shape::None, 0)),
                 ]
             );
@@ -1357,17 +1381,27 @@ f
     }
 
     #[test]
-    fn a_callable_with_args_has_a_shape_of_its_own() {
+    fn a_callable_that_binds_when_it_runs_has_a_shape_of_its_own() {
         let source = "\
+class A:
+    def m(self, x: int = 0) -> int: ...
+    def k(self, *, x: int) -> int: ...
+    def p(self, x: int) -> int: ...
 def f(*xs: int) -> int: ...
 def g(a: int, **kw: int) -> int: ...
 fs = [f]
 gs = [g]
-fs; gs
+ms = [A().m]
+ks = [A().k]
+ps = [A().p]
+fs; gs; ms; ks; ps
 ";
-        let list = Shape::List(Box::new(Shape::VariadicCallable));
+        let list = Shape::List(Box::new(Shape::RunTimeCallable));
         assert_eq!(shapes_of(source, "fs").last(), Some(&list));
         assert_eq!(shapes_of(source, "gs").last(), Some(&list));
+        assert_eq!(shapes_of(source, "ms").last(), Some(&list));
+        assert_eq!(shapes_of(source, "ks").last(), Some(&list));
+        assert_ne!(shapes_of(source, "ps").last(), Some(&list));
     }
 
     #[test]
