@@ -82,6 +82,9 @@ pub enum Shape {
     /// where the last of the parameters, as many as the count says, have
     /// a default.
     Callable(Vec<Shape>, Box<Shape>, usize),
+    /// A callable whose signature has `*args` or `**kwargs`. The one of
+    /// `Callable[..., int]` is [`Shape::Any`].
+    VariadicCallable,
     TypeVar(TypeVarShape),
     Union(Vec<Shape>),
     Module(String),
@@ -713,6 +716,9 @@ fn class_id(db: &dyn Db, class: ClassLiteral<'_>) -> ClassId {
 /// shapes that `shape` gives.
 fn signature_shape<'db>(shape: &dyn Fn(Type<'db>) -> Shape, sig: &Signature<'db>) -> Shape {
     let params = sig.parameters();
+    if (params.iter()).any(|p| p.is_variadic() || p.is_keyword_variadic()) {
+        return Shape::VariadicCallable;
+    }
     Shape::Callable(
         (params.iter()).map(|p| shape(p.annotated_type())).collect(),
         Box::new(shape(sig.return_ty)),
@@ -1348,6 +1354,20 @@ f
             panic!("a callable");
         };
         assert_eq!((params.len(), *defaults), (2, 1));
+    }
+
+    #[test]
+    fn a_callable_with_args_has_a_shape_of_its_own() {
+        let source = "\
+def f(*xs: int) -> int: ...
+def g(a: int, **kw: int) -> int: ...
+fs = [f]
+gs = [g]
+fs; gs
+";
+        let list = Shape::List(Box::new(Shape::VariadicCallable));
+        assert_eq!(shapes_of(source, "fs").last(), Some(&list));
+        assert_eq!(shapes_of(source, "gs").last(), Some(&list));
     }
 
     #[test]
