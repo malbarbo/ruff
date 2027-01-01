@@ -3188,6 +3188,14 @@ impl<'db> Type<'db> {
         any_over_type(db, env, self, false, |ty| ty.is_dynamic())
     }
 
+    /// Returns `true` if this type is a dynamic type other than `Any`, or has one inside it, as
+    /// `list[Unknown]` does, `false` otherwise.
+    pub fn has_unknown(self, db: &'db dyn Db, env: &ProgramEnvironment<'db>) -> bool {
+        any_over_type(db, env, self, false, |ty| {
+            ty.is_dynamic() && !matches!(ty, Type::Dynamic(DynamicType::Any))
+        })
+    }
+
     /// Returns the specialized Python property represented by this type.
     pub const fn as_property_instance(self) -> Option<PropertyInstanceType<'db>> {
         match self {

@@ -470,6 +470,22 @@ fn unions_treat_materialized_divergent_markers_as_object_or_never() {
 }
 
 #[test]
+fn has_unknown_tells_any_from_the_other_dynamic_types() {
+    let db = &setup_db();
+    let env = db.program_environment();
+    let list = |item| KnownClass::List.to_specialized_instance(db, &env, &[item]);
+
+    for ty in [Type::any(), list(Type::any())] {
+        assert!(ty.has_dynamic(db, &env));
+        assert!(!ty.has_unknown(db, &env));
+    }
+    for ty in [Type::unknown(), list(Type::unknown())] {
+        assert!(ty.has_dynamic(db, &env));
+        assert!(ty.has_unknown(db, &env));
+    }
+}
+
+#[test]
 fn materialization_makes_divergent_static_and_preserves_its_identity() {
     let db = &setup_db();
     let env = db.program_environment();
