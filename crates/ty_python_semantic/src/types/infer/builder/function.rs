@@ -1460,17 +1460,11 @@ impl<'db, 'ast> TypeInferenceBuilder<'db, 'ast> {
         definition: Definition<'db>,
     ) {
         let db = self.db();
-        // Note that this currently always returns `None` because we do not support `Unpack`
+        // Only a lambda in a place of `Any` has a type here, because we do not support `Unpack`
         // annotations for callable types.
-        let ty = if let Some(parameter_type) = self.annotated_lambda_parameter_type(index, lambda) {
-            parameter_type
-        } else {
-            Type::homogeneous_tuple(
-                db,
-                self.program_environment(),
-                Type::Dynamic(DynamicType::UnknownLambdaParameter),
-            )
-        };
+        let element_ty = (self.annotated_lambda_parameter_type(index, lambda))
+            .unwrap_or(Type::Dynamic(DynamicType::UnknownLambdaParameter));
+        let ty = Type::homogeneous_tuple(db, self.program_environment(), element_ty);
         self.add_binding(parameter.into(), definition)
             .insert(self, ty);
     }
@@ -1479,18 +1473,19 @@ impl<'db, 'ast> TypeInferenceBuilder<'db, 'ast> {
     /// in a lambda expression.
     pub(super) fn infer_variadic_keyword_lambda_parameter_definition(
         &mut self,
+        index: u32,
         parameter: &'ast ast::Parameter,
+        lambda: &'ast ast::ExprLambda,
         definition: Definition<'db>,
     ) {
         let db = self.db();
+        let value_ty = (self.annotated_lambda_parameter_type(index, lambda))
+            .unwrap_or(Type::Dynamic(DynamicType::UnknownLambdaParameter));
         let env = self.program_environment();
         let inferred_ty = KnownClass::Dict.to_specialized_instance(
             db,
             env,
-            &[
-                KnownClass::Str.to_instance(db, env),
-                Type::Dynamic(DynamicType::UnknownLambdaParameter),
-            ],
+            &[KnownClass::Str.to_instance(db, env), value_ty],
         );
 
         self.add_binding(parameter.into(), definition)

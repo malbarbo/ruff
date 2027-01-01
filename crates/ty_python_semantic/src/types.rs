@@ -3196,6 +3196,27 @@ impl<'db> Type<'db> {
         })
     }
 
+    /// This type with `Any` in place of each type argument that is `Unknown`, as `list[Any]` for
+    /// `list[Unknown]`.
+    fn with_any_for_unknown_arguments(
+        self,
+        db: &'db dyn Db,
+        env: &ProgramEnvironment<'db>,
+    ) -> Type<'db> {
+        let Some((class, specialization)) = self.class_specialization(db, env) else {
+            return self;
+        };
+        let types = specialization.types(db);
+        if !matches!(self, Type::NominalInstance(_)) || !types.iter().any(Type::is_unknown) {
+            return self;
+        }
+        let types: Vec<_> = (types.iter())
+            .map(|ty| if ty.is_unknown() { Type::any() } else { *ty })
+            .collect();
+        let class = class.apply_specialization(db, |context| context.specialize(db, types));
+        Type::instance(db, env, class)
+    }
+
     /// Returns the specialized Python property represented by this type.
     pub const fn as_property_instance(self) -> Option<PropertyInstanceType<'db>> {
         match self {

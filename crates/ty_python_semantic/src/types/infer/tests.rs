@@ -3171,6 +3171,63 @@ def f(b: B) -> None:
 }
 
 #[test]
+fn a_place_of_any_gives_its_type_to_what_has_none() -> anyhow::Result<()> {
+    let source = r#"
+from typing import Any, Generic, TypeVar, reveal_type
+
+T = TypeVar("T")
+
+class Box(Generic[T]):
+    pass
+
+def f(x: Any) -> None: ...
+def g(*xs: Any, **d: Any) -> None: ...
+def h() -> Any:
+    return reveal_type([])
+
+f(reveal_type([]))
+g(reveal_type({}), k=reveal_type(set()))
+a: Any = {"a": reveal_type([]), "b": (1, reveal_type({})), **{"c": reveal_type([])}}
+b: dict[str, Any] = {"a": [1, reveal_type([])], "b": {reveal_type(Box()), *reveal_type([])}}
+c: Any | None = reveal_type([])
+d: Any = [reveal_type([]) for _ in range(3)]
+e: Any = [] if h() else reveal_type([])
+f(lambda x, k=2, *xs, y, **d: reveal_type((x, k, xs, y, d)))
+i: list[int] | Any = reveal_type([])
+j: Any = [1, 2]
+reveal_type(j)
+f(reveal_type([1, 2]))
+reveal_type([]) == [1]
+l = lambda x: reveal_type(x)
+"#;
+    assert_eq!(
+        literal_declarations_messages(source, true)?,
+        [
+            "Revealed type: `list[Any]`",
+            "Revealed type: `list[Any]`",
+            "Revealed type: `dict[Any, Any]`",
+            "Revealed type: `set[Any]`",
+            "Revealed type: `list[Any]`",
+            "Revealed type: `dict[Any, Any]`",
+            "Revealed type: `list[Any]`",
+            "Revealed type: `list[Any]`",
+            "Revealed type: `Box[Any]`",
+            "Revealed type: `list[Any]`",
+            "Revealed type: `list[Any]`",
+            "Revealed type: `list[Any]`",
+            "Revealed type: `list[Any]`",
+            "Revealed type: `tuple[Any, int, tuple[Any, ...], Any, dict[str, Any]]`",
+            "Revealed type: `list[int]`",
+            "Revealed type: `Any`",
+            "Revealed type: `list[int]`",
+            "Revealed type: `list[Unknown]`",
+            "Revealed type: `Unknown`",
+        ]
+    );
+    Ok(())
+}
+
+#[test]
 fn literal_declarations_give_a_lambda_parameter_the_type_of_its_default() -> anyhow::Result<()> {
     let source = r#"
 from typing import Callable, reveal_type

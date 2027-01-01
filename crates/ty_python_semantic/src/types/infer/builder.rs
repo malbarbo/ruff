@@ -1599,11 +1599,14 @@ impl<'db, 'ast> TypeInferenceBuilder<'db, 'ast> {
                 );
             }
             DefinitionKind::LambdaParameter(LambdaParameterDefinitionNodeKind {
+                index,
+                lambda,
                 parameter: ParameterDefinitionNodeKind::VariadicKeywordParameter(parameter),
-                ..
             }) => {
                 self.infer_variadic_keyword_lambda_parameter_definition(
+                    *index,
                     parameter.node(self.module()),
+                    lambda.node(self.module()),
                     definition,
                 );
             }
@@ -7524,6 +7527,10 @@ impl<'db, 'ast> TypeInferenceBuilder<'db, 'ast> {
             ty = Type::LiteralValue(literal.to_unpromotable());
         }
 
+        if tcx.expects_any(db) && self.makes_an_empty_object(expression) {
+            ty = ty.with_any_for_unknown_arguments(db, env);
+        }
+
         if let Some(tcx) = tcx.expected_type()
             && let Some(collection_def) = self.index.unannotated_collection_initializer(expression)
         {
@@ -7534,6 +7541,18 @@ impl<'db, 'ast> TypeInferenceBuilder<'db, 'ast> {
         }
 
         ty
+    }
+
+    /// Returns `true` if `expression` is `[]`, `{}` or a call of a class without arguments, as
+    /// `set()`, `false` otherwise. Nothing in it gives a type argument of the class.
+    fn makes_an_empty_object(&self, expression: &ast::Expr) -> bool {
+        match expression {
+            ast::Expr::Call(call) => {
+                call.arguments.is_empty()
+                    && matches!(self.expression_type(&call.func), Type::ClassLiteral(_))
+            }
+            _ => is_empty_collection_literal(expression),
+        }
     }
 
     fn specialize_generic_class_from_callable_context(
@@ -8148,7 +8167,9 @@ impl<'db, 'ast> TypeInferenceBuilder<'db, 'ast> {
                 db,
                 env,
                 elts.iter().map(|elt| {
-                    self.infer_expression(elt, tcx.with_expected_type(annotated_elt_tys.next()))
+                    let expected =
+                        (annotated_elt_tys.next()).or_else(|| self.any_element_context(elt, tcx));
+                    self.infer_expression(elt, tcx.with_expected_type(expected))
                 }),
             );
         }
@@ -8162,7 +8183,9 @@ impl<'db, 'ast> TypeInferenceBuilder<'db, 'ast> {
 
         for elt in elts {
             let annotated_elt_ty = annotated_elt_tys.next();
-            let element_tcx = if can_use_type_context {
+            let element_tcx = if let Some(any) = self.any_element_context(elt, tcx) {
+                tcx.with_expected_type(Some(any))
+            } else if can_use_type_context {
                 let expected = if elt.is_starred_expr() {
                     let expected_element = annotated_elt_ty.unwrap_or_else(Type::object);
                     Some(KnownClass::Iterable.to_specialized_instance(db, env, &[expected_element]))
@@ -8981,7 +9004,8 @@ impl<'db, 'ast> TypeInferenceBuilder<'db, 'ast> {
                     .as_ref()
                     .and_then(|inferred_elts| inferred_elts[elts_index][i])
                     .unwrap_or_else(|| {
-                        infer_elt_expression(self, (i, elt, tcx.with_expected_type(elt_tcx)))
+                        let expected = elt_tcx.or_else(|| self.any_element_context(elt, tcx));
+                        infer_elt_expression(self, (i, elt, tcx.with_expected_type(expected)))
                     });
 
                 // Without an element context, consecutive promotable literals of the same
@@ -9099,6 +9123,20 @@ impl<'db, 'ast> TypeInferenceBuilder<'db, 'ast> {
         }
 
         Some(collection_ty)
+    }
+
+    /// The expected type of the element `elt` of a collection in a context that expects `Any`,
+    /// as the `[]` of `x: Any = {"a": []}`, or `None` in another context.
+    fn any_element_context(&self, elt: &ast::Expr, tcx: TypeContext<'db>) -> Option<Type<'db>> {
+        let db = self.db();
+        tcx.expects_any(db).then(|| {
+            if elt.is_starred_expr() {
+                let env = self.program_environment();
+                KnownClass::Iterable.to_specialized_instance(db, env, &[Type::any()])
+            } else {
+                Type::any()
+            }
+        })
     }
 
     /// Infer the type of the `iter` expression of the first comprehension.
@@ -9784,6 +9822,10 @@ impl<'db, 'ast> TypeInferenceBuilder<'db, 'ast> {
             (!ty.is_provisional_marker()).then_some(ty)
         });
 
+        // A lambda in a place of `Any` is called with values of that type.
+        let any_tcx = tcx.expects_any(db) && callable_tcx.is_none();
+        let any = any_tcx.then(Type::any);
+
         let parameters = if let Some(parameters) = parameters {
             let positional_only = parameters
                 .posonlyargs
@@ -9800,6 +9842,7 @@ impl<'db, 'ast> TypeInferenceBuilder<'db, 'ast> {
                         .next()
                         .flatten()
                         .or_else(|| self.lambda_default_declared_type(param.default()))
+                        .or(any)
                     {
                         parameter.with_annotated_type(annotated_type)
                     } else {
@@ -9822,6 +9865,7 @@ impl<'db, 'ast> TypeInferenceBuilder<'db, 'ast> {
                         .next()
                         .flatten()
                         .or_else(|| self.lambda_default_declared_type(param.default()))
+                        .or(any)
                     {
                         parameter.with_annotated_type(annotated_type)
                     } else {
@@ -9830,8 +9874,12 @@ impl<'db, 'ast> TypeInferenceBuilder<'db, 'ast> {
                 })
                 .collect::<Vec<_>>();
             let variadic = parameters.vararg.as_ref().map(|param| {
-                Parameter::variadic(param.name().id.clone())
-                    .with_inferred_type(Type::Dynamic(DynamicType::UnknownLambdaParameter))
+                let parameter = Parameter::variadic(param.name().id.clone())
+                    .with_inferred_type(Type::Dynamic(DynamicType::UnknownLambdaParameter));
+                match any {
+                    Some(any) => parameter.with_annotated_type(any),
+                    None => parameter,
+                }
             });
             let keyword_only = parameters
                 .kwonlyargs
@@ -9843,7 +9891,9 @@ impl<'db, 'ast> TypeInferenceBuilder<'db, 'ast> {
                             self.infer_expression(default_expr, TypeContext::default())
                                 .replace_parameter_defaults(db, env)
                         }));
-                    if let Some(declared_ty) = self.lambda_default_declared_type(param.default()) {
+                    if let Some(declared_ty) =
+                        (self.lambda_default_declared_type(param.default())).or(any)
+                    {
                         parameter.with_annotated_type(declared_ty)
                     } else {
                         parameter
@@ -9851,8 +9901,12 @@ impl<'db, 'ast> TypeInferenceBuilder<'db, 'ast> {
                 })
                 .collect::<Vec<_>>();
             let keyword_variadic = parameters.kwarg.as_ref().map(|param| {
-                Parameter::keyword_variadic(param.name().id.clone())
-                    .with_inferred_type(Type::Dynamic(DynamicType::UnknownLambdaParameter))
+                let parameter = Parameter::keyword_variadic(param.name().id.clone())
+                    .with_inferred_type(Type::Dynamic(DynamicType::UnknownLambdaParameter));
+                match any {
+                    Some(any) => parameter.with_annotated_type(any),
+                    None => parameter,
+                }
             });
 
             let parameters = positional_only

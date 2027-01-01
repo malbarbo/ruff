@@ -167,6 +167,16 @@ impl<'db> TypeContext<'db> {
         Self::new(expected_type, self.kind)
     }
 
+    /// Returns `true` if the expected type is `Any` or a union with it, `false` otherwise.
+    pub(super) fn expects_any(&self, db: &'db dyn Db) -> bool {
+        let is_any = |ty: Type<'db>| ty.resolve_type_alias(db) == Type::any();
+        self.expected_type.is_some_and(|ty| {
+            is_any(ty)
+                || (ty.as_union_like(db))
+                    .is_some_and(|union| union.elements(db).iter().copied().any(is_any))
+        })
+    }
+
     pub(super) fn is_typealias(&self) -> bool {
         self.expected_type
             .is_some_and(|ty| ty.is_typealias_special_form())
